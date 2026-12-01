@@ -16,9 +16,21 @@
 //!   texto literal). Por isso `.md` só converte de/para `.txt` (cópia de
 //!   conteúdo, já que markdown é texto puro válido), nunca para/de
 //!   DOCX/DOC/ODT/RTF/PDF com formatação real.
+//!
+//! O LibreOffice roda com uma CÓPIA do perfil do usuário (ver `PROFILE`),
+//! nunca com o perfil real. Motivo, verificado empiricamente: quando o
+//! atualizador automático do LibreOffice já baixou uma atualização,
+//! qualquer `soffice --convert-to` abre o `updater.exe` (janela de
+//! progresso + pedido de administrador) em vez de converter, e o
+//! `soffice.exe` sai na hora com código 0 sem gerar arquivo nenhum. Sem
+//! permissão de administrador a atualização falha e o ciclo se repete a
+//! cada conversão. A cópia não leva a atualização pendente e tem a
+//! atualização online desligada.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 
@@ -93,6 +105,153 @@ fn find_libreoffice() -> Option<PathBuf> {
         .find(|p| p.exists())
 }
 
+/// Tempo máximo de uma conversão. Documentos de texto comuns levam poucos
+/// segundos; passar disso significa que o LibreOffice travou (assistente
+/// de primeira execução, diálogo inesperado), e o app não pode ficar
+/// esperando para sempre.
+const CONVERSION_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Perfil do LibreOffice usado pelo app durante a sessão.
+///
+/// - É uma cópia do perfil real (`%APPDATA%\LibreOffice\4\user`), não um
+///   perfil vazio: perfil novo dispara o assistente de primeira execução,
+///   que em modo headless trava sem nenhuma janela para fechar.
+/// - Fica numa pasta própria, então não disputa o perfil com um
+///   LibreOffice que o usuário tenha aberto, e não enxerga a pasta
+///   `updates` do perfil real (onde fica a atualização pendente).
+/// - Tem a atualização online desligada, para o próprio processo de
+///   conversão não baixar uma atualização nova para dentro da cópia.
+///
+/// O `Mutex` também serializa as conversões: duas chamadas simultâneas com
+/// o mesmo perfil fariam a segunda ser repassada à instância da primeira,
+/// e o `soffice.exe` dela sairia antes do arquivo existir.
+static PROFILE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn user_profile_source() -> Option<PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    let dir = PathBuf::from(appdata).join("LibreOffice").join("4").join("user");
+    dir.join("registrymodifications.xcu").exists().then_some(dir)
+}
+
+/// Cria a cópia do perfil para esta sessão do app. Retorna a pasta a ser
+/// passada em `-env:UserInstallation` (a que CONTÉM a subpasta `user`).
+fn prepare_profile(source_user_dir: &Path) -> Result<PathBuf> {
+    let root = std::env::temp_dir().join(format!("arquivox_lo_profile_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let user_dir = root.join("user");
+    copy_dir(source_user_dir, &user_dir)
+        .map_err(|e| anyhow!("Falha ao preparar o perfil do LibreOffice: {e}"))?;
+
+    let xcu = user_dir.join("registrymodifications.xcu");
+    let original = std::fs::read_to_string(&xcu)
+        .map_err(|e| anyhow!("Falha ao ler o perfil do LibreOffice: {e}"))?;
+    std::fs::write(&xcu, disable_updates_in_xcu(&original))
+        .map_err(|e| anyhow!("Falha ao ajustar o perfil do LibreOffice: {e}"))?;
+
+    Ok(root)
+}
+
+/// Pastas do perfil que não fazem diferença para converter e podem ser
+/// grandes (cópias de segurança de documentos, arquivos temporários).
+const SKIPPED_PROFILE_DIRS: &[&str] = &["backup", "temp"];
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            let skipped = SKIPPED_PROFILE_DIRS
+                .iter()
+                .any(|d| name.to_string_lossy().eq_ignore_ascii_case(d));
+            if !skipped {
+                copy_dir(&entry.path(), &to.join(&name))?;
+            }
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), to.join(&name))?;
+        }
+    }
+    Ok(())
+}
+
+/// Desliga as duas formas de atualização do LibreOffice no
+/// `registrymodifications.xcu`: o atualizador que aplica a atualização
+/// sozinho (`Office.Update/Update/Enabled`) e a verificação periódica de
+/// versão nova (`Jobs/UpdateCheck/AutoCheckEnabled`). Linhas que já
+/// definiam essas chaves são removidas antes, para não haver valor
+/// duplicado. O arquivo tem um `<item>` por linha.
+fn disable_updates_in_xcu(xcu: &str) -> String {
+    const UPDATE_PATH: &str = r#"oor:path="/org.openoffice.Office.Update/Update""#;
+    const CHECK_PATH: &str = r#"oor:path="/org.openoffice.Office.Jobs/Jobs/org.openoffice.Office.Jobs:Job['UpdateCheck']/Arguments""#;
+    const OVERRIDES: &str = concat!(
+        r#"<item oor:path="/org.openoffice.Office.Update/Update"><prop oor:name="Enabled" oor:op="fuse"><value>false</value></prop></item>"#,
+        "\n",
+        r#"<item oor:path="/org.openoffice.Office.Jobs/Jobs/org.openoffice.Office.Jobs:Job['UpdateCheck']/Arguments"><prop oor:name="AutoCheckEnabled" oor:op="fuse" oor:type="xs:boolean"><value>false</value></prop></item>"#,
+        "\n",
+    );
+
+    let mut out = String::with_capacity(xcu.len() + OVERRIDES.len());
+    for line in xcu.split_inclusive('\n') {
+        let overridden = (line.contains(UPDATE_PATH) && line.contains(r#"oor:name="Enabled""#))
+            || (line.contains(CHECK_PATH) && line.contains(r#"oor:name="AutoCheckEnabled""#));
+        if overridden {
+            continue;
+        }
+        if line.trim_start().starts_with("</oor:items>") {
+            out.push_str(OVERRIDES);
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// Converte para URL `file:///` (formato exigido por `-env:UserInstallation`),
+/// codificando o que não for seguro numa URL (espaços, acentos).
+fn path_to_file_url(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut url = String::from("file:///");
+    for b in raw.trim_start_matches('/').bytes() {
+        if b.is_ascii_alphanumeric() || b"/:-._~".contains(&b) {
+            url.push(b as char);
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    url
+}
+
+/// Executa o LibreOffice com tempo limite. Em caso de estouro o processo é
+/// encerrado e a conversão falha com mensagem clara.
+fn run_with_timeout(mut cmd: Command) -> Result<std::process::Output> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| anyhow!("Falha ao executar o LibreOffice: {e}"))?;
+
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() > CONVERSION_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(anyhow!(
+                    "O LibreOffice não respondeu em {} segundos e a conversão foi cancelada.",
+                    CONVERSION_TIMEOUT.as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(anyhow!("Falha ao acompanhar o LibreOffice: {e}")),
+        }
+    }
+    child
+        .wait_with_output()
+        .map_err(|e| anyhow!("Falha ao ler a saída do LibreOffice: {e}"))
+}
+
 /// Converte um documento de texto para o formato de destino. Retorna o
 /// caminho completo do arquivo gerado.
 pub fn convert_document(input_path: &str, output_dir: &str, target: &str) -> Result<String> {
@@ -157,15 +316,34 @@ pub fn convert_document(input_path: &str, output_dir: &str, target: &str) -> Res
         None => ext.to_string(),
     };
 
-    let output = Command::new(&soffice)
-        .arg("--headless")
+    // Segura o perfil durante toda a execução (serializa as conversões).
+    // Um Mutex envenenado só significa que uma conversão anterior entrou
+    // em pânico; o perfil continua utilizável.
+    let mut profile = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+    if profile.is_none() {
+        // Sem perfil do usuário (LibreOffice nunca aberto nesta conta) não
+        // há o que copiar: segue com o perfil padrão, como antes.
+        if let Some(source) = user_profile_source() {
+            *profile = Some(prepare_profile(&source)?);
+        }
+    }
+
+    let mut cmd = Command::new(&soffice);
+    if let Some(root) = profile.as_ref() {
+        cmd.arg(format!("-env:UserInstallation={}", path_to_file_url(root)));
+    }
+    cmd.arg("--headless")
+        .arg("--norestore")
         .arg("--convert-to")
         .arg(&convert_to_arg)
         .arg("--outdir")
         .arg(&temp_dir)
-        .arg(input)
-        .output()
-        .map_err(|e| anyhow!("Falha ao executar o LibreOffice: {e}"))?;
+        .arg(input);
+    let output = run_with_timeout(cmd);
+    drop(profile);
+    let output = output.inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -178,7 +356,9 @@ pub fn convert_document(input_path: &str, output_dir: &str, target: &str) -> Res
         let stdout = String::from_utf8_lossy(&output.stdout);
         let _ = std::fs::remove_dir_all(&temp_dir);
         return Err(anyhow!(
-            "A conversão não produziu o arquivo esperado. Saída do LibreOffice: {stdout}"
+            "O LibreOffice terminou sem gerar o arquivo convertido. Se uma janela de \
+             atualização do LibreOffice apareceu, feche-a e tente de novo. Saída do \
+             LibreOffice: {stdout}"
         ));
     }
 
@@ -274,6 +454,34 @@ mod tests {
         let txt_back = convert_document(&docx_out, dir.to_str().unwrap(), "txt").unwrap();
         let content = std::fs::read_to_string(&txt_back).unwrap();
         assert!(content.contains("Conteúdo de teste"));
+    }
+
+    #[test]
+    fn perfil_copiado_tem_atualizacao_desligada_sem_duplicar_chaves() {
+        let xcu = concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+            "<oor:items xmlns:oor=\"http://openoffice.org/2001/registry\">\n",
+            r#"<item oor:path="/org.openoffice.Office.Update/Update"><prop oor:name="Enabled" oor:op="fuse"><value>true</value></prop></item>"#,
+            "\n",
+            r#"<item oor:path="/org.openoffice.Office.Update/Update"><prop oor:name="UpdateRunning" oor:op="fuse"><value>false</value></prop></item>"#,
+            "\n",
+            r#"<item oor:path="/org.openoffice.Office.Jobs/Jobs/org.openoffice.Office.Jobs:Job['UpdateCheck']/Arguments"><prop oor:name="AutoCheckEnabled" oor:op="fuse" oor:type="xs:boolean"><value>true</value></prop></item>"#,
+            "\n",
+            "</oor:items>\n",
+        );
+        let out = disable_updates_in_xcu(xcu);
+
+        assert_eq!(out.matches(r#"oor:name="Enabled""#).count(), 1);
+        assert_eq!(out.matches(r#"oor:name="AutoCheckEnabled""#).count(), 1);
+        assert!(!out.contains("<value>true</value>"));
+        assert!(out.contains(r#"oor:name="UpdateRunning""#), "chaves não relacionadas ficam intactas");
+        assert!(out.trim_end().ends_with("</oor:items>"));
+    }
+
+    #[test]
+    fn url_do_perfil_codifica_espacos_e_acentos() {
+        let url = path_to_file_url(Path::new(r"C:\Users\José Silva\Temp\perfil"));
+        assert_eq!(url, "file:///C:/Users/Jos%C3%A9%20Silva/Temp/perfil");
     }
 
     #[test]
