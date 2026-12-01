@@ -3,7 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { RadialWheel, hitTestSegment, type WheelSegment } from "./RadialWheel";
-import { classifyDomain, labelForFormat, type Domain } from "./formats";
+import { availableTargets, classifyDomain, labelForFormat, type Domain } from "./formats";
+import { disposable } from "./disposable";
 
 // Menu do Ctrl: uma única opção, para um ou vários arquivos de qualquer
 // tipo.
@@ -108,7 +109,14 @@ function WheelApp() {
   function segmentsFor(dom: Domain, md: Mode): WheelSegment[] {
     if (md === "tools") return ARCHIVE_SEGMENTS;
     if (dom === "table") return tableSegmentsRef.current;
-    if (dom === "document") return documentSegmentsRef.current;
+    if (dom === "document") {
+      const allowed = availableTargets(
+        dom,
+        pathsRef.current[0] ?? null,
+        documentSegmentsRef.current.map((s) => s.id),
+      );
+      return documentSegmentsRef.current.filter((s) => allowed.includes(s.id));
+    }
     if (dom === "image") return imageSegmentsRef.current;
     return [];
   }
@@ -128,18 +136,15 @@ function WheelApp() {
     });
 
     const scale = window.devicePixelRatio || 1;
-    let unlistenDrag: (() => void) | undefined;
-    let unlistenMode: (() => void) | undefined;
+    const unlistenMode = disposable(
+      listen<Mode>("wheel-mode", (event) => {
+        modeRef.current = event.payload;
+        setMode(event.payload);
+      }),
+    );
 
-    listen<Mode>("wheel-mode", (event) => {
-      modeRef.current = event.payload;
-      setMode(event.payload);
-    }).then((fn) => {
-      unlistenMode = fn;
-    });
-
-    getCurrentWindow()
-      .onDragDropEvent((event) => {
+    const unlistenDrag = disposable(
+      getCurrentWindow().onDragDropEvent((event) => {
         const payload = event.payload;
 
         if (payload.type === "enter") {
@@ -168,14 +173,12 @@ function WheelApp() {
           const chosen = highlightRef.current;
           handleDrop(paths, chosen, modeRef.current, domainRef.current);
         }
-      })
-      .then((fn) => {
-        unlistenDrag = fn;
-      });
+      }),
+    );
 
     return () => {
-      unlistenDrag?.();
-      unlistenMode?.();
+      unlistenDrag();
+      unlistenMode();
     };
   }, []);
 

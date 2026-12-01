@@ -3,7 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { RadialWheel, hitTestSegment, type WheelSegment } from "./RadialWheel";
-import { ALL_PICKER_EXTS, classifyDomain, labelForFormat, type Domain } from "./formats";
+import { ALL_PICKER_EXTS, availableTargets, classifyDomain, labelForFormat, type Domain } from "./formats";
+import { disposable } from "./disposable";
 import "./App.css";
 
 type Status = "idle" | "converting" | "done" | "error";
@@ -21,23 +22,28 @@ function App() {
   const [wheelAnchor, setWheelAnchor] = useState({ x: 0, y: 0 });
   const [wheelHighlight, setWheelHighlight] = useState<string | null>(null);
 
-  const unlistenRef = useRef<(() => void) | undefined>(undefined);
   const anchorRef = useRef<{ x: number; y: number } | null>(null);
   const highlightRef = useRef<string | null>(null);
   const domainRef = useRef<Domain>(null);
+  const dragPathRef = useRef<string | null>(null);
   const imageFormatsRef = useRef<string[]>([]);
   const tableFormatsRef = useRef<string[]>([]);
   const documentFormatsRef = useRef<string[]>([]);
 
-  function formatsFor(dom: Domain): string[] {
-    if (dom === "table") return tableFormatsRef.current;
-    if (dom === "document") return documentFormatsRef.current;
-    if (dom === "image") return imageFormatsRef.current;
-    return [];
+  function formatsFor(dom: Domain, sourcePath: string | null): string[] {
+    const all =
+      dom === "table"
+        ? tableFormatsRef.current
+        : dom === "document"
+          ? documentFormatsRef.current
+          : dom === "image"
+            ? imageFormatsRef.current
+            : [];
+    return availableTargets(dom, sourcePath, all);
   }
 
-  function segmentsFor(dom: Domain): WheelSegment[] {
-    return formatsFor(dom).map((f) => ({ id: f, label: labelForFormat(dom, f) }));
+  function segmentsFor(dom: Domain, sourcePath: string | null): WheelSegment[] {
+    return formatsFor(dom, sourcePath).map((f) => ({ id: f, label: labelForFormat(dom, f) }));
   }
 
   useEffect(() => {
@@ -56,8 +62,8 @@ function App() {
 
     const scale = window.devicePixelRatio || 1;
 
-    getCurrentWindow()
-      .onDragDropEvent((event) => {
+    const unlisten = disposable(
+      getCurrentWindow().onDragDropEvent((event) => {
         const payload = event.payload;
 
         if (payload.type === "enter") {
@@ -68,6 +74,7 @@ function App() {
           setWheelHighlight(null);
           highlightRef.current = null;
 
+          dragPathRef.current = payload.paths[0] ?? null;
           const dom = payload.paths[0] ? classifyDomain(payload.paths[0]) : null;
           domainRef.current = dom;
           setDomain(dom);
@@ -75,7 +82,7 @@ function App() {
           if (anchorRef.current) {
             const dx = payload.position.x / scale - anchorRef.current.x;
             const dy = payload.position.y / scale - anchorRef.current.y;
-            const segments = segmentsFor(domainRef.current);
+            const segments = segmentsFor(domainRef.current, dragPathRef.current);
             const hit = hitTestSegment(dx, dy, segments);
             highlightRef.current = hit;
             setWheelHighlight(hit);
@@ -101,14 +108,10 @@ function App() {
             }
           });
         }
-      })
-      .then((unlisten) => {
-        unlistenRef.current = unlisten;
-      });
+      }),
+    );
 
-    return () => {
-      unlistenRef.current?.();
-    };
+    return unlisten;
   }, []);
 
   async function handleNewFile(path: string): Promise<string | null> {
@@ -176,8 +179,8 @@ function App() {
   }
 
   const fileName = filePath ? filePath.split(/[\\/]/).pop() : null;
-  const formats = domain ? formatsFor(domain) : [];
-  const segments = domain ? segmentsFor(domain) : [];
+  const formats = domain ? formatsFor(domain, filePath) : [];
+  const segments = domain ? segmentsFor(domain, filePath) : [];
   const highlightedLabel = wheelHighlight ? labelForFormat(domain, wheelHighlight) : "solte aqui";
 
   return (

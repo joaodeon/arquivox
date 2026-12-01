@@ -17,17 +17,29 @@ use zip::{CompressionMethod, ZipWriter};
 /// legível e ordena os arquivos cronologicamente na pasta. Em caso de
 /// colisão (duas compactações no mesmo segundo), acrescenta um sufixo
 /// numérico.
-fn unique_archive_path(output_dir: &str) -> PathBuf {
+///
+/// O arquivo é criado já na escolha do nome (`create_new`). Antes, o
+/// código checava se o nome existia e só depois criava o arquivo: duas
+/// compactações simultâneas podiam escolher o mesmo nome, e a segunda
+/// sobrescrevia a primeira.
+fn create_unique_archive(output_dir: &str) -> Result<(PathBuf, File)> {
     let timestamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
     let base = format!("Compactado_{timestamp}");
 
-    let mut candidate = Path::new(output_dir).join(format!("{base}.zip"));
-    let mut counter = 1;
-    while candidate.exists() {
-        candidate = Path::new(output_dir).join(format!("{base} ({counter}).zip"));
-        counter += 1;
+    for counter in 0u32.. {
+        let name = if counter == 0 {
+            format!("{base}.zip")
+        } else {
+            format!("{base} ({counter}).zip")
+        };
+        let candidate = Path::new(output_dir).join(name);
+        match File::options().write(true).create_new(true).open(&candidate) {
+            Ok(file) => return Ok((candidate, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(anyhow!("Falha ao criar ZIP: {e}")),
+        }
     }
-    candidate
+    unreachable!("contador de nomes esgotado")
 }
 
 /// Compacta um ou mais arquivos em um único .zip (compressão padrão).
@@ -49,9 +61,7 @@ pub fn zip_files(input_paths: &[String], output_dir: &str) -> Result<Vec<String>
         }
     }
 
-    let output_path = unique_archive_path(output_dir);
-
-    let file = File::create(&output_path).map_err(|e| anyhow!("Falha ao criar ZIP: {e}"))?;
+    let (output_path, file) = create_unique_archive(output_dir)?;
     let mut writer = ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
@@ -100,18 +110,38 @@ pub fn zip_files(input_paths: &[String], output_dir: &str) -> Result<Vec<String>
 mod tests {
     use super::*;
 
-    // Cada teste usa sua própria subpasta. Os testes rodam em paralelo por
-    // padrão, e como o nome do .zip agora tem só precisão de segundo
-    // (data/hora), testes compartilhando uma pasta podiam gerar o mesmo
-    // nome candidato ao mesmo tempo e colidir — um problema só do arranjo
-    // de testes, não da lógica de produção (duas chamadas sequenciais no
-    // mesmo processo, como o usuário realmente faz, já são protegidas
-    // pelo loop de `unique_archive_path`).
+    // Cada teste usa sua própria subpasta, para que a contagem de .zip
+    // gerados numa pasta não seja afetada por outro teste rodando em
+    // paralelo.
     fn make_test_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("arquivox_archive_test_{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn compactacoes_simultaneas_geram_zips_distintos() {
+        let dir = make_test_dir("simultaneas");
+        let a = dir.join("a.txt");
+        std::fs::write(&a, "conteudo").unwrap();
+        let input = vec![a.to_string_lossy().to_string()];
+        let out = dir.to_string_lossy().to_string();
+
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let (input, out) = (input.clone(), out.clone());
+                std::thread::spawn(move || zip_files(&input, &out).unwrap().remove(0))
+            })
+            .collect();
+        let mut paths: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), 8, "cada compactação precisa do seu próprio arquivo");
+        for p in &paths {
+            let zip = zip::ZipArchive::new(File::open(p).unwrap()).unwrap();
+            assert_eq!(zip.len(), 1, "{p} ficou corrompido ou incompleto");
+        }
     }
 
     #[test]

@@ -11,11 +11,13 @@
 //! - PDF como arquivo de ORIGEM: a importação de PDF para formato editável
 //!   corrompe acentuação (dupla codificação UTF-8) e duplica conteúdo em
 //!   caixas de texto. PDF continua disponível como formato de DESTINO.
-//! - Markdown (.md): o filtro de exportação do LibreOffice gera arquivo
-//!   vazio, e a importação não interpreta a sintaxe (trata `#`/`**` como
-//!   texto literal). Por isso `.md` só converte de/para `.txt` (cópia de
-//!   conteúdo, já que markdown é texto puro válido), nunca para/de
-//!   DOCX/DOC/ODT/RTF/PDF com formatação real.
+//! - Markdown (.md) como DESTINO (exceto a partir de .txt): o filtro de
+//!   exportação de Markdown do LibreOffice gera arquivo vazio.
+//!
+//! Markdown como ORIGEM funciona para todos os destinos: o importador de
+//! Markdown do LibreOffice não interpreta a sintaxe (trata `#`/`**` como
+//! texto literal), então o app converte o .md para HTML (`pulldown-cmark`)
+//! e entrega esse HTML ao Writer. Entre .md e .txt é só cópia de conteúdo.
 //!
 //! O LibreOffice roda com uma CÓPIA do perfil do usuário (ver `PROFILE`),
 //! nunca com o perfil real. Motivo, verificado empiricamente: quando o
@@ -84,6 +86,22 @@ impl DocumentFormat {
             _ => None,
         }
     }
+
+    /// Filtro de exportação do Writer, sempre explícito. Usado quando a
+    /// origem é HTML gerado a partir de Markdown: sem filtro explícito, o
+    /// LibreOffice pode escolher o exportador do "Writer/Web" em vez do
+    /// Writer comum.
+    fn writer_export_filter(&self) -> &'static str {
+        match self {
+            DocumentFormat::Docx => "MS Word 2007 XML",
+            DocumentFormat::Doc => "MS Word 97",
+            DocumentFormat::Odt => "writer8",
+            DocumentFormat::Rtf => "Rich Text Format",
+            DocumentFormat::Txt => "Text (encoded):UTF8",
+            DocumentFormat::Pdf => "writer_pdf_Export",
+            DocumentFormat::Md => unreachable!("destino .md nunca passa pelo LibreOffice"),
+        }
+    }
 }
 
 pub fn supported_target_formats() -> Vec<&'static str> {
@@ -136,8 +154,23 @@ fn user_profile_source() -> Option<PathBuf> {
 /// Cria a cópia do perfil para esta sessão do app. Retorna a pasta a ser
 /// passada em `-env:UserInstallation` (a que CONTÉM a subpasta `user`).
 fn prepare_profile(source_user_dir: &Path) -> Result<PathBuf> {
-    let root = std::env::temp_dir().join(format!("arquivox_lo_profile_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    const PREFIX: &str = "arquivox_lo_profile_";
+    let temp = std::env::temp_dir();
+
+    // Cópias de sessões anteriores nunca são apagadas ao fechar o app (não
+    // há gancho confiável de encerramento), então são limpas aqui. O app é
+    // de instância única, logo nenhuma delas está em uso; se alguma
+    // estiver presa por um soffice órfão, a remoção falha e fica para a
+    // próxima sessão.
+    if let Ok(entries) = std::fs::read_dir(&temp) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(PREFIX) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
+    let root = temp.join(format!("{PREFIX}{}", std::process::id()));
     let user_dir = root.join("user");
     copy_dir(source_user_dir, &user_dir)
         .map_err(|e| anyhow!("Falha ao preparar o perfil do LibreOffice: {e}"))?;
@@ -266,11 +299,20 @@ pub fn convert_document(input_path: &str, output_dir: &str, target: &str) -> Res
         .unwrap_or("")
         .to_lowercase();
     let target_format = DocumentFormat::from_str(target)?;
+    let target_is_plain_text = matches!(target_format, DocumentFormat::Md | DocumentFormat::Txt);
 
-    // Markdown só tem conversão real (sem perda, sem inventar formatação)
-    // de/para texto puro — ver limitações no topo do arquivo.
-    if source_ext == "md" || target_format == DocumentFormat::Md {
-        return convert_plain_text(input, &source_ext, output_dir, target_format);
+    // Entre .md e .txt é só cópia de conteúdo (Markdown é texto puro).
+    if (source_ext == "md" && target_is_plain_text)
+        || (source_ext == "txt" && target_format == DocumentFormat::Md)
+    {
+        return convert_plain_text(input, output_dir, target_format);
+    }
+
+    if target_format == DocumentFormat::Md {
+        return Err(anyhow!(
+            "Conversão para Markdown (.md) só é possível a partir de texto puro (.txt) \
+             nesta versão: o filtro de Markdown do LibreOffice gera arquivo vazio."
+        ));
     }
 
     if source_ext == "pdf" {
@@ -311,7 +353,28 @@ pub fn convert_document(input_path: &str, output_dir: &str, target: &str) -> Res
     std::fs::create_dir_all(&temp_dir)
         .map_err(|e| anyhow!("Falha ao preparar conversão: {e}"))?;
 
-    let convert_to_arg = match target_format.export_filter() {
+    // Markdown vira HTML (pulldown-cmark) e o LibreOffice importa esse
+    // HTML como documento do Writer. O HTML fica numa subpasta com o mesmo
+    // nome-base do .md, para o arquivo gerado sair com o nome esperado.
+    let (lo_input, import_filter, export_filter) = if source_ext == "md" {
+        let markdown =
+            std::fs::read_to_string(input).map_err(|e| anyhow!("Falha ao ler o arquivo: {e}"))?;
+        let base_dir = input.parent().unwrap_or(Path::new("."));
+        let html_dir = temp_dir.join("origem");
+        let html_path = html_dir.join(format!("{stem}.html"));
+        std::fs::create_dir_all(&html_dir)
+            .and_then(|_| std::fs::write(&html_path, markdown_to_html(&markdown, base_dir)))
+            .map_err(|e| anyhow!("Falha ao preparar conversão: {e}"))?;
+        (
+            html_path,
+            Some("HTML (StarWriter)"),
+            Some(target_format.writer_export_filter()),
+        )
+    } else {
+        (input.to_path_buf(), None, target_format.export_filter())
+    };
+
+    let convert_to_arg = match export_filter {
         Some(filter) => format!("{ext}:{filter}"),
         None => ext.to_string(),
     };
@@ -332,13 +395,15 @@ pub fn convert_document(input_path: &str, output_dir: &str, target: &str) -> Res
     if let Some(root) = profile.as_ref() {
         cmd.arg(format!("-env:UserInstallation={}", path_to_file_url(root)));
     }
-    cmd.arg("--headless")
-        .arg("--norestore")
-        .arg("--convert-to")
+    cmd.arg("--headless").arg("--norestore");
+    if let Some(filter) = import_filter {
+        cmd.arg(format!("--infilter={filter}"));
+    }
+    cmd.arg("--convert-to")
         .arg(&convert_to_arg)
         .arg("--outdir")
         .arg(&temp_dir)
-        .arg(input);
+        .arg(&lo_input);
     let output = run_with_timeout(cmd);
     drop(profile);
     let output = output.inspect_err(|_| {
@@ -388,24 +453,46 @@ fn strip_utf8_bom(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Gera um documento HTML completo a partir de Markdown, no formato que o
+/// importador HTML do Writer entende bem.
+///
+/// - HTML cru dentro do Markdown vira texto literal: um .md recebido de
+///   fora não consegue embutir scripts, iframes ou formulários no
+///   documento que o LibreOffice vai abrir.
+/// - Tabelas recebem borda via atributo (o importador ignora boa parte
+///   do CSS de borda).
+/// - `<base>` aponta para a pasta do .md, para imagens com caminho
+///   relativo continuarem sendo encontradas.
+fn markdown_to_html(markdown: &str, base_dir: &Path) -> String {
+    use pulldown_cmark::{html, Event, Options, Parser};
+
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
+    let parser = Parser::new_ext(markdown, options).map(|event| match event {
+        Event::Html(raw) | Event::InlineHtml(raw) => Event::Text(raw),
+        other => other,
+    });
+    let mut body = String::new();
+    html::push_html(&mut body, parser);
+    let body = body.replace("<table>", r#"<table border="1" cellpadding="6" cellspacing="0">"#);
+
+    let base = path_to_file_url(base_dir);
+    format!(
+        "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">\
+         <base href=\"{base}/\">\
+         <style>body {{ font-family: 'Liberation Sans', Arial, sans-serif; }} \
+         code, pre {{ font-family: 'Liberation Mono', Consolas, monospace; }}</style>\
+         </head><body>\n{body}</body></html>\n"
+    )
+}
+
 fn convert_plain_text(
     input: &Path,
-    source_ext: &str,
     output_dir: &str,
     target_format: DocumentFormat,
 ) -> Result<String> {
-    let source_is_plain_text = source_ext == "md" || source_ext == "txt";
-    let target_is_plain_text =
-        target_format == DocumentFormat::Md || target_format == DocumentFormat::Txt;
-
-    if !source_is_plain_text || !target_is_plain_text {
-        return Err(anyhow!(
-            "Markdown (.md) só converte de/para texto puro (.txt) nesta versão: o filtro de \
-             formatação do LibreOffice para Markdown não funciona de forma confiável \
-             (exportação gera arquivo vazio, importação não interpreta a sintaxe)."
-        ));
-    }
-
     let content =
         std::fs::read_to_string(input).map_err(|e| anyhow!("Falha ao ler o arquivo: {e}"))?;
     let stem = input
@@ -512,12 +599,73 @@ mod tests {
     }
 
     #[test]
-    fn markdown_rejeita_conversao_com_formatacao_real() {
+    fn markdown_vira_html_com_formatacao_e_sem_html_cru() {
+        let html = markdown_to_html(
+            "# Título\n\nTexto em **negrito**.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<script>alert(1)</script>\n",
+            Path::new(r"C:\docs"),
+        );
+        assert!(html.contains("<h1>Título</h1>"));
+        assert!(html.contains("<strong>negrito</strong>"));
+        assert!(html.contains(r#"<table border="1""#));
+        assert!(!html.contains("<script>"), "HTML cru do .md não pode passar adiante");
+        assert!(html.contains("&lt;script&gt;"));
+        assert!(html.contains(r#"<base href="file:///C:/docs/">"#));
+    }
+
+    #[test]
+    fn markdown_converte_para_formatos_com_formatacao_se_libreoffice_disponivel() {
+        if !is_engine_available() {
+            eprintln!("LibreOffice não encontrado, pulando teste");
+            return;
+        }
+
         let dir = make_test_dir("markdown_rich");
         let md_path = dir.join("origem.md");
-        std::fs::write(&md_path, "# Título\n\nTexto.").unwrap();
+        std::fs::write(
+            &md_path,
+            "# Relatório\n\nTexto em **negrito**, com acentuação.\n\n- item 1\n- item 2\n",
+        )
+        .unwrap();
+        let out = |fmt: &str| {
+            convert_document(md_path.to_str().unwrap(), dir.to_str().unwrap(), fmt)
+                .unwrap_or_else(|e| panic!("md -> {fmt} falhou: {e}"))
+        };
 
-        let err = convert_document(md_path.to_str().unwrap(), dir.to_str().unwrap(), "docx")
+        for (fmt, signature) in [
+            ("pdf", &b"%PDF"[..]),
+            ("odt", &b"PK"[..]),
+            ("rtf", &b"{\\rtf"[..]),
+            ("doc", &b"\xD0\xCF\x11\xE0"[..]),
+        ] {
+            let bytes = std::fs::read(out(fmt)).unwrap();
+            assert!(bytes.starts_with(signature), "md -> {fmt} gerou arquivo inválido");
+        }
+
+        // No DOCX dá para conferir que a formatação virou formatação de
+        // verdade (título e negrito), e não `#`/`**` literais.
+        let docx = std::fs::File::open(out("docx")).unwrap();
+        let mut zip = zip::ZipArchive::new(docx).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml)
+            .unwrap();
+        assert!(xml.contains("Relatório") && xml.contains("acentuação"));
+        assert!(!xml.contains("**") && !xml.contains("# "), "sintaxe Markdown ficou literal");
+        // O Writer marca o negrito com o estilo de caractere "Strong".
+        assert!(
+            xml.contains(r#"<w:rStyle w:val="Strong"/>"#) || xml.contains("<w:b/>"),
+            "negrito se perdeu"
+        );
+        assert!(xml.contains(r#"<w:pStyle w:val="Heading1"/>"#), "título virou parágrafo comum");
+        assert!(xml.contains("<w:numPr>"), "lista virou parágrafos comuns");
+    }
+
+    #[test]
+    fn rejeita_conversao_para_markdown_a_partir_de_formato_rico() {
+        let dir = make_test_dir("para_markdown");
+        let docx_path = dir.join("origem.docx");
+        std::fs::write(&docx_path, b"PK conteudo falso").unwrap();
+
+        let err = convert_document(docx_path.to_str().unwrap(), dir.to_str().unwrap(), "md")
             .unwrap_err();
         assert!(err.to_string().contains("Markdown"));
     }

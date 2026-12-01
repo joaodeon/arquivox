@@ -4,7 +4,9 @@ Um arquivo de teste para cada formato de **entrada** que o arquivoX converte, pr
 
 ## Imagens (Shift)
 
-`exemplo-imagem.{jpg,png,webp,tiff,avif,bmp}` — o mesmo gradiente colorido em cada formato, gerado com o próprio motor de imagem do app (`image` crate), pra garantir compatibilidade real com o decodificador que o arquivoX usa.
+`exemplo-imagem.{jpg,png,webp,tiff,bmp}` — o mesmo gradiente colorido em cada formato, gerado com o próprio motor de imagem do app (`image` crate), pra garantir compatibilidade real com o decodificador que o arquivoX usa.
+
+`exemplo-imagem.avif` — **não é uma origem válida**: o app grava AVIF mas não lê (decodificar exige um codec nativo que não é embutido), e a roda não oferece conversão para ele. Fica aqui só pra conferir que um AVIF gerado pelo app abre em outros programas.
 
 `exemplo-vetor.svg` — um círculo roxo com texto, formato de entrada apenas (o app rasteriza pra converter).
 
@@ -27,7 +29,18 @@ Um arquivo de teste para cada formato de **entrada** que o arquivoX converte, pr
 Duas limitações conhecidas, verificadas na prática (não "pode não funcionar", foi testado e confirmado quebrado):
 
 - **PDF como origem**: não oferecido. A importação de PDF para formato editável, nesta versão do LibreOffice, corrompe acentuação (dupla codificação UTF-8, confirmado nos bytes) e duplica conteúdo em caixas de texto. PDF continua funcionando normalmente como formato de *destino*.
-- **Markdown (`.md`)**: o filtro de exportação do LibreOffice gera arquivo vazio, e o de importação não interpreta a sintaxe (trata `#`/`**` como texto literal, não como título/negrito). Por isso `.md` só converte de/para `.txt` (cópia de conteúdo, sem perda, já que markdown é texto puro válido) — não para DOCX/ODT/PDF/RTF com formatação real.
+- **Markdown (`.md`) como destino**: o filtro de exportação de Markdown do LibreOffice gera arquivo vazio. Por isso a roda só oferece `.md` como destino a partir de `.txt`/`.md` (cópia de conteúdo).
+
+Markdown como **origem** funciona para todos os destinos (PDF, DOCX, ODT, RTF, DOC, TXT): o app converte o `.md` para HTML e entrega ao Writer, preservando título, negrito, listas e tabelas.
+
+## Varredura automática
+
+Para rodar todas as conversões que a roda oferece sobre os arquivos desta pasta e validar cada saída (assinatura do formato, dimensões da imagem, texto com acentuação):
+
+```bash
+cd app/src-tauri
+cargo run --example matriz_conversoes -- <pasta de saída>
+```
 
 ## Compactação (Ctrl)
 
