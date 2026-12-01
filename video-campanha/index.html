@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>arquivoX — vídeo de campanha</title>
+<!--
+  Composição do vídeo de campanha (38 s, 1920x1080, 30 fps, sem voz).
+  Tudo o que aparece é função do tempo: render.mjs chama window.seek(t)
+  para cada quadro e tira uma captura. Nada de timers, Date.now() ou
+  aleatoriedade solta, então duas renderizações saem idênticas.
+  Os efeitos sonoros são exportados em window.SFX e sintetizados por sfx.py.
+-->
+<style>
+  :root {
+    --roxo: #9400D3;
+    --escuro: #14092A;
+    --escuro2: #1E0F3D;
+    --lilas: #C77DFF;
+    --lavanda: #E9D5FF;
+    --lavanda-clara: #F4EEFA;
+    --branco: #FFFFFF;
+    --display: "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    --texto: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1920px; height: 1080px; overflow: hidden; background: #000; }
+  #palco {
+    position: relative; width: 1920px; height: 1080px; overflow: hidden;
+    background: var(--escuro); font-family: var(--display); color: var(--branco);
+  }
+  .abs { position: absolute; }
+  .cena { position: absolute; inset: 0; opacity: 0; }
+
+  /* ---------- Fundo ---------- */
+  .blob { position: absolute; border-radius: 50%; filter: blur(120px); will-change: transform; }
+  #blob1 { width: 1100px; height: 1100px; background: #6A00A8; opacity: .55; left: -250px; top: -400px; }
+  #blob2 { width: 900px; height: 900px; background: #9400D3; opacity: .35; right: -300px; bottom: -420px; }
+  #blob3 { width: 600px; height: 600px; background: #C77DFF; opacity: .18; left: 700px; top: 600px; }
+  #pontos {
+    position: absolute; inset: -80px;
+    background-image: radial-gradient(rgba(233,213,255,.13) 1.6px, transparent 1.8px);
+    background-size: 44px 44px;
+  }
+  #vinheta { position: absolute; inset: 0; background: radial-gradient(ellipse at center, transparent 55%, rgba(5,2,12,.55) 100%); }
+  #grao {
+    position: absolute; inset: -200px; opacity: .07; mix-blend-mode: overlay; pointer-events: none;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='300' height='300'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/></filter><rect width='300' height='300' filter='url(%23n)'/></svg>");
+  }
+
+  /* ---------- Texto com máscara ---------- */
+  .linha { display: block; overflow: hidden; padding-bottom: .12em; margin-bottom: -.12em; }
+  .palavra { display: inline-block; will-change: transform; }
+
+  /* ---------- Cena 1: gancho ---------- */
+  #c1-titulo { left: 0; right: 0; top: 300px; text-align: center; font-size: 96px; font-weight: 700; letter-spacing: -2.5px; line-height: 1.08; }
+  #c1-titulo .destaque { color: var(--lilas); }
+  .pilula {
+    position: absolute; padding: 18px 30px 18px 22px; border-radius: 999px; font-family: var(--texto);
+    font-size: 30px; font-weight: 600; color: var(--lavanda); background: rgba(255,255,255,.07);
+    border: 1.5px solid rgba(199,125,255,.35); display: flex; align-items: center; gap: 14px; white-space: nowrap;
+  }
+  .pilula .num { width: 38px; height: 38px; border-radius: 50%; background: rgba(148,0,211,.55); color: #fff; font-size: 21px; display: grid; place-items: center; }
+  .pilula .risco { position: absolute; left: 16px; right: 16px; top: 50%; height: 4px; background: #FF5C8A; border-radius: 2px; transform-origin: left center; transform: scaleX(0); }
+  #c1-circulo { left: 960px; top: 540px; width: 40px; height: 40px; margin: -20px 0 0 -20px; border-radius: 50%; background: var(--roxo); transform: scale(0); }
+
+  /* ---------- Cena 2: marca ---------- */
+  #c2-icone { left: 960px; top: 540px; width: 260px; height: 260px; margin: -130px 0 0 -130px; }
+  #c2-icone .fundo { position: absolute; inset: 0; background: var(--roxo); border-radius: 64px; box-shadow: 0 40px 90px rgba(148,0,211,.45); }
+  #c2-icone svg { position: absolute; inset: 0; }
+  #c2-nome { left: 905px; top: 405px; font-size: 168px; font-weight: 700; letter-spacing: -6px; line-height: 1; }
+  #c2-nome .x { color: var(--lilas); }
+  #c2-sub { left: 912px; top: 600px; font-family: var(--texto); font-size: 40px; font-weight: 500; color: var(--lavanda); }
+
+  /* ---------- Cena 3: gesto ---------- */
+  .passo { position: absolute; top: 250px; width: 520px; text-align: center; }
+  .passo .visual { height: 300px; position: relative; }
+  .passo .rotulo { font-size: 76px; font-weight: 700; letter-spacing: -2px; margin-top: 34px; }
+  .passo .rotulo .ponto { color: var(--lilas); }
+  #p1 { left: 140px; } #p2 { left: 700px; } #p3 { left: 1260px; }
+  .tecla {
+    position: absolute; left: 50%; top: 50%; width: 300px; height: 150px; margin: -75px 0 0 -150px;
+    border-radius: 30px; background: #fff; color: var(--roxo); font-size: 66px; font-weight: 700;
+    display: grid; place-items: center; box-shadow: 0 16px 0 #B9A6D6, 0 30px 60px rgba(0,0,0,.35);
+  }
+  .arquivo {
+    position: absolute; width: 120px; height: 150px; border-radius: 16px; background: #fff;
+    box-shadow: 0 24px 50px rgba(0,0,0,.35); overflow: hidden;
+  }
+  .arquivo::before { content: ""; position: absolute; right: 0; top: 0; width: 38px; height: 38px; background: var(--lavanda); border-bottom-left-radius: 14px; }
+  .arquivo .tag { position: absolute; left: 14px; bottom: 16px; padding: 4px 10px; border-radius: 8px; background: var(--roxo); color: #fff; font-size: 22px; font-weight: 700; }
+  .arquivo .l { position: absolute; left: 16px; height: 8px; border-radius: 4px; background: #E4DCEF; }
+
+  /* Roda (réplica da roda do app) */
+  .roda { position: absolute; left: 50%; top: 50%; width: 300px; height: 300px; margin: -150px 0 0 -150px; }
+  .roda svg { position: absolute; inset: 0; overflow: visible; }
+
+  /* ---------- Cena 4: demonstração ---------- */
+  #janela {
+    left: 1040px; top: 70px; width: 700px; height: 940px; border-radius: 28px; overflow: hidden;
+    background: #fff; box-shadow: 0 60px 120px rgba(5,0,20,.6), 0 0 0 1.5px rgba(199,125,255,.35);
+    transform-origin: 50% 50%;
+  }
+  #janela .barra { height: 62px; background: var(--lavanda-clara); display: flex; align-items: center; padding: 0 24px; gap: 14px; border-bottom: 1px solid #E6DCF3; }
+  #janela .barra .ico { width: 34px; height: 34px; border-radius: 9px; background: var(--roxo); display: grid; place-items: center; }
+  #janela .barra .tit { font-family: var(--texto); font-size: 22px; font-weight: 600; color: #3A2A55; }
+  #janela .barra .ao-vivo { margin-left: auto; display: flex; align-items: center; gap: 10px; font-family: var(--texto); font-size: 19px; font-weight: 600; color: #7A6A93; }
+  #janela .barra .ao-vivo i { width: 12px; height: 12px; border-radius: 50%; background: #FF4D7A; display: block; }
+  #tela { position: absolute; left: 0; top: 62px; width: 700px; height: 878px; overflow: hidden; background: #FCFCFC; }
+  #rec { position: absolute; left: 0; top: 0; width: 482px; height: 640px; transform-origin: 0 0; image-rendering: auto; }
+  #flash { position: absolute; inset: 0; background: #fff; opacity: 0; }
+  #anel { position: absolute; width: 10px; height: 10px; border-radius: 50%; border: 5px solid var(--roxo); opacity: 0; }
+
+  #toast {
+    position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); padding: 18px 30px 18px 20px;
+    border-radius: 999px; background: var(--escuro); color: #fff; font-family: var(--texto); font-size: 25px; font-weight: 600;
+    display: flex; align-items: center; gap: 14px; box-shadow: 0 20px 40px rgba(20,9,42,.35); white-space: nowrap; opacity: 0;
+  }
+  #toast .ok { width: 36px; height: 36px; border-radius: 50%; background: #2BD47D; display: grid; place-items: center; }
+
+  #coluna { left: 230px; top: 0; width: 760px; height: 1080px; }
+  .etapa { position: absolute; left: 0; top: 300px; width: 760px; }
+  .etapa .sobre { font-family: var(--texto); font-size: 24px; font-weight: 700; letter-spacing: 6px; color: var(--lilas); }
+  .etapa .titulo { font-size: 96px; font-weight: 700; letter-spacing: -2.5px; line-height: 1.02; margin-top: 18px; }
+  .etapa .titulo .seta { color: var(--lilas); }
+  .etapa .desc { font-family: var(--texto); font-size: 36px; font-weight: 450; color: var(--lavanda); margin-top: 26px; line-height: 1.35; }
+  .etapa .teclinha {
+    display: inline-flex; align-items: center; gap: 16px; margin-top: 40px; font-family: var(--texto); font-size: 26px; color: #CDBBE6;
+  }
+  .etapa .teclinha b {
+    display: inline-grid; place-items: center; min-width: 110px; height: 60px; padding: 0 22px; border-radius: 14px;
+    background: #fff; color: var(--roxo); font-family: var(--display); font-size: 30px; font-weight: 700; box-shadow: 0 7px 0 #B9A6D6;
+  }
+  #progresso { left: 0; top: 860px; display: flex; gap: 14px; }
+  #progresso .seg { width: 110px; height: 8px; border-radius: 4px; background: rgba(233,213,255,.18); overflow: hidden; }
+  #progresso .seg i { display: block; height: 100%; width: 100%; background: var(--lilas); transform-origin: left center; transform: scaleX(0); }
+
+  /* ---------- Cena 5: benefícios ---------- */
+  .beneficio { position: absolute; left: 0; right: 0; top: 0; height: 1080px; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .beneficio .selo { width: 150px; height: 150px; border-radius: 42px; background: rgba(148,0,211,.35); border: 2px solid rgba(199,125,255,.5); display: grid; place-items: center; margin-bottom: 44px; }
+  .beneficio .grande { font-size: 104px; font-weight: 700; letter-spacing: -3px; text-align: center; line-height: 1.05; }
+  .beneficio .grande .destaque { color: var(--lilas); }
+  .beneficio .peq { font-family: var(--texto); font-size: 34px; color: var(--lavanda); margin-top: 26px; }
+  .chips { display: flex; gap: 22px; margin-top: 10px; }
+  .chip { padding: 22px 40px; border-radius: 26px; background: #fff; color: var(--escuro); font-size: 44px; font-weight: 700; display: flex; align-items: center; gap: 16px; }
+  .chip i { width: 18px; height: 18px; border-radius: 50%; background: var(--roxo); display: block; }
+
+  /* ---------- Cena 6: fechamento ---------- */
+  #c6-icone { left: 960px; top: 330px; width: 200px; height: 200px; margin: -100px 0 0 -100px; }
+  #c6-icone .fundo { position: absolute; inset: 0; background: var(--roxo); border-radius: 50px; box-shadow: 0 30px 80px rgba(148,0,211,.5); }
+  #c6-icone svg { position: absolute; inset: 0; }
+  #c6-lema { left: 0; right: 0; top: 500px; text-align: center; font-size: 110px; font-weight: 700; letter-spacing: -3.5px; }
+  #c6-lema .destaque { color: var(--lilas); }
+  #c6-assinatura { left: 0; right: 0; top: 690px; text-align: center; font-family: var(--texto); font-size: 36px; color: var(--lavanda); }
+  #c6-assinatura b { color: #fff; font-weight: 700; }
+  #c6-rodape { left: 0; right: 0; top: 920px; display: flex; justify-content: center; align-items: center; gap: 18px; font-family: var(--texto); font-size: 26px; font-weight: 600; letter-spacing: 5px; color: rgba(233,213,255,.7); }
+  #c6-rodape i { width: 8px; height: 8px; border-radius: 50%; background: var(--lilas); display: block; }
+
+  #preto { position: absolute; inset: 0; background: #000; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="palco">
+  <!-- Fundo vivo, presente o vídeo inteiro -->
+  <div id="fundo" class="abs" style="inset:0">
+    <div id="blob1" class="blob"></div>
+    <div id="blob2" class="blob"></div>
+    <div id="blob3" class="blob"></div>
+    <div id="pontos"></div>
+    <div id="vinheta"></div>
+  </div>
+
+  <!-- ================= CENA 1: gancho (0–4 s) ================= -->
+  <div id="c1" class="cena">
+    <div id="c1-titulo" class="abs">
+      <span class="linha"><span class="palavra">Converter</span> <span class="palavra">um</span> <span class="palavra">arquivo</span></span>
+      <span class="linha"><span class="palavra">não</span> <span class="palavra">deveria</span> <span class="palavra">dar</span> <span class="palavra destaque">trabalho.</span></span>
+    </div>
+    <div class="pilula" id="pl1" style="left:170px; top:150px"><span class="num">1</span>Abrir um site<span class="risco"></span></div>
+    <div class="pilula" id="pl2" style="left:1330px; top:170px"><span class="num">2</span>Fazer upload<span class="risco"></span></div>
+    <div class="pilula" id="pl3" style="left:250px; top:720px"><span class="num">3</span>Esperar<span class="risco"></span></div>
+    <div class="pilula" id="pl4" style="left:820px; top:790px"><span class="num">4</span>Baixar o resultado<span class="risco"></span></div>
+    <div class="pilula" id="pl5" style="left:1390px; top:700px"><span class="num">5</span>Apagar os rastros<span class="risco"></span></div>
+    <div id="c1-circulo" class="abs"></div>
+  </div>
+
+  <!-- ================= CENA 2: marca (4–7 s) ================= -->
+  <div id="c2" class="cena">
+    <div id="c2-icone" class="abs">
+      <div class="fundo"></div>
+      <svg viewBox="0 0 260 260">
+        <g fill="#fff">
+          <polygon id="seta1" points="58,103 152,103 152,92 186,112 152,132 152,121 58,121" />
+          <polygon id="seta2" points="202,140 108,140 108,129 74,149 108,169 108,158 202,158" />
+        </g>
+      </svg>
+    </div>
+    <div id="c2-nome" class="abs"><span class="linha"><span class="palavra">arquivo<span class="x">X</span></span></span></div>
+    <div id="c2-sub" class="abs"><span class="linha"><span class="palavra">Converta e compacte arquivos sem sair do Explorer.</span></span></div>
+  </div>
+
+  <!-- ================= CENA 3: o gesto (7–10 s) ================= -->
+  <div id="c3" class="cena">
+    <div class="passo" id="p1">
+      <div class="visual">
+        <div class="arquivo" id="p1-arq" style="left:150px; top:60px">
+          <div class="l" style="top:30px; width:60px"></div>
+          <div class="l" style="top:50px; width:84px"></div>
+          <div class="l" style="top:70px; width:70px"></div>
+          <span class="tag">DOCX</span>
+        </div>
+        <svg id="p1-cursor" class="abs" style="left:250px; top:170px" width="70" height="90" viewBox="0 0 24 30">
+          <path d="M2 2 L2 24 L8 18.5 L12 27 L15.5 25.5 L11.6 17.2 L19.5 17.2 Z" fill="#fff" stroke="#14092A" stroke-width="1.6" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="rotulo"><span class="linha"><span class="palavra">Arraste<span class="ponto">.</span></span></span></div>
+    </div>
+    <div class="passo" id="p2">
+      <div class="visual"><div class="tecla" id="p2-tecla">Shift</div></div>
+      <div class="rotulo"><span class="linha"><span class="palavra">Segure Shift<span class="ponto">.</span></span></span></div>
+    </div>
+    <div class="passo" id="p3">
+      <div class="visual">
+        <div class="roda" id="p3-roda">
+          <svg viewBox="-150 -150 300 300" id="roda-svg"></svg>
+        </div>
+      </div>
+      <div class="rotulo"><span class="linha"><span class="palavra">Solte<span class="ponto">.</span></span></span></div>
+    </div>
+  </div>
+
+  <!-- ================= CENA 4: demonstração (10–30 s) ================= -->
+  <div id="c4" class="cena">
+    <div id="coluna" class="abs">
+      <div class="etapa" id="e1">
+        <div class="sobre"><span class="linha"><span class="palavra">DOCUMENTOS</span></span></div>
+        <div class="titulo"><span class="linha"><span class="palavra">TXT <span class="seta">→</span> PDF</span></span></div>
+        <div class="desc"><span class="linha"><span class="palavra">Pronto para anexar ao processo,</span></span><span class="linha"><span class="palavra">sem abrir outro programa.</span></span></div>
+        <div class="teclinha"><b>Shift</b> + arrastar</div>
+      </div>
+      <div class="etapa" id="e2">
+        <div class="sobre"><span class="linha"><span class="palavra">PLANILHAS</span></span></div>
+        <div class="titulo"><span class="linha"><span class="palavra">XLSX <span class="seta">→</span> CSV</span></span></div>
+        <div class="desc"><span class="linha"><span class="palavra">Pronta para importar em</span></span><span class="linha"><span class="palavra">outro sistema.</span></span></div>
+        <div class="teclinha"><b>Shift</b> + arrastar</div>
+      </div>
+      <div class="etapa" id="e3">
+        <div class="sobre"><span class="linha"><span class="palavra">DOCUMENTOS</span></span></div>
+        <div class="titulo"><span class="linha"><span class="palavra">Word <span class="seta">→</span> TXT</span></span></div>
+        <div class="desc"><span class="linha"><span class="palavra">E também DOCX, DOC, ODT,</span></span><span class="linha"><span class="palavra">RTF e Markdown.</span></span></div>
+        <div class="teclinha"><b>Shift</b> + arrastar</div>
+      </div>
+      <div class="etapa" id="e4">
+        <div class="sobre"><span class="linha"><span class="palavra">COMPACTAÇÃO</span></span></div>
+        <div class="titulo"><span class="linha"><span class="palavra">Vários arquivos</span></span><span class="linha"><span class="palavra"><span class="seta">→</span> um ZIP</span></span></div>
+        <div class="desc"><span class="linha"><span class="palavra">Selecione, arraste com Ctrl e</span></span><span class="linha"><span class="palavra">pronto: data e hora no nome.</span></span></div>
+        <div class="teclinha"><b>Ctrl</b> + arrastar</div>
+      </div>
+      <div id="progresso" class="abs">
+        <div class="seg"><i id="pg1"></i></div><div class="seg"><i id="pg2"></i></div><div class="seg"><i id="pg3"></i></div><div class="seg"><i id="pg4"></i></div>
+      </div>
+    </div>
+
+    <div id="janela" class="abs">
+      <div class="barra">
+        <div class="ico"><svg width="22" height="22" viewBox="0 0 260 260"><g fill="#fff"><polygon points="40,98 160,98 160,80 214,112 160,144 160,126 40,126"/><polygon points="220,138 100,138 100,120 46,152 100,184 100,166 220,166"/></g></svg></div>
+        <div class="tit">arquivoX na Área de Trabalho</div>
+        <div class="ao-vivo"><i></i>gravação real</div>
+      </div>
+      <div id="tela">
+        <img id="rec" src="build/rec/f0001.jpg" alt="">
+        <div id="anel"></div>
+        <div id="flash"></div>
+        <div id="toast"><span class="ok"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span id="toast-txt">Pronto, na mesma pasta</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= CENA 5: benefícios (30–34 s) ================= -->
+  <div id="c5" class="cena">
+    <div class="beneficio" id="b1">
+      <div class="selo"><svg width="76" height="76" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg></div>
+      <div class="grande"><span class="linha"><span class="palavra">Nenhum arquivo</span></span><span class="linha"><span class="palavra">sai da <span class="destaque">sua máquina.</span></span></span></div>
+    </div>
+    <div class="beneficio" id="b2">
+      <div class="selo"><svg width="76" height="76" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 1l22 22"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M10.71 5.05A16 16 0 0 1 22.58 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/></svg></div>
+      <div class="grande"><span class="linha"><span class="palavra">Funciona</span></span><span class="linha"><span class="palavra destaque">sem internet.</span></span></div>
+    </div>
+    <div class="beneficio" id="b3">
+      <div class="grande" style="font-size:84px"><span class="linha"><span class="palavra">Tudo em um gesto:</span></span></div>
+      <div class="chips" style="margin-top:56px">
+        <div class="chip" id="ch1"><i></i>Imagens</div>
+        <div class="chip" id="ch2"><i></i>Documentos</div>
+        <div class="chip" id="ch3"><i></i>Planilhas</div>
+        <div class="chip" id="ch4"><i></i>ZIP</div>
+      </div>
+      <div class="peq" id="b3-peq">JPG · PNG · PDF · DOCX · ODT · RTF · TXT · MD · XLSX · CSV</div>
+    </div>
+  </div>
+
+  <!-- ================= CENA 6: fechamento (34–38 s) ================= -->
+  <div id="c6" class="cena">
+    <div id="c6-icone" class="abs">
+      <div class="fundo"></div>
+      <svg viewBox="0 0 260 260"><g fill="#fff"><polygon points="58,103 152,103 152,92 186,112 152,132 152,121 58,121"/><polygon points="202,140 108,140 108,129 74,149 108,169 108,158 202,158"/></g></svg>
+    </div>
+    <div id="c6-lema" class="abs"><span class="linha"><span class="palavra">Arraste.</span> <span class="palavra">Segure Shift.</span> <span class="palavra destaque">Solte.</span></span></div>
+    <div id="c6-assinatura" class="abs"><span class="linha"><span class="palavra"><b>arquivoX</b> — converta e compacte sem sair do Explorer.</span></span></div>
+    <div id="c6-rodape" class="abs">TRE-RN<i></i>100% LOCAL<i></i>SEM INTERNET</div>
+  </div>
+
+  <div id="grao"></div>
+  <div id="preto"></div>
+</div>
+
+<script src="build/gsap.min.js"></script>
+<script>
+(() => {
+  const FPS = 30;
+  const DURACAO = 38;
+  const $ = (s) => document.querySelector(s);
+  const $$ = (s) => Array.from(document.querySelectorAll(s));
+
+  // ------------------------------------------------------------------
+  // Efeitos sonoros: cada cena registra seus eventos aqui. sfx.py lê a
+  // lista (via render.mjs) e sintetiza a trilha nos mesmos instantes.
+  // ------------------------------------------------------------------
+  const SFX = [];
+  const som = (t, tipo, ganho = 1, pan = 0) => SFX.push({ t: +t.toFixed(3), tipo, ganho, pan });
+  window.SFX = SFX;
+
+  // ------------------------------------------------------------------
+  // Roda de formatos (réplica da roda do app): 6 fatias com vão central.
+  // ------------------------------------------------------------------
+  (function desenhaRoda() {
+    const svg = $("#roda-svg");
+    const formatos = ["PDF", "DOCX", "DOC", "ODT", "RTF", "TXT"];
+    const R = 145, r = 52, vao = 4;
+    const NS = "http://www.w3.org/2000/svg";
+    const pt = (raio, ang) => [raio * Math.cos(ang), raio * Math.sin(ang)];
+    formatos.forEach((f, i) => {
+      const a0 = (i / 6) * Math.PI * 2 - Math.PI / 2 - Math.PI / 6;
+      const a1 = a0 + Math.PI / 3;
+      const d0 = vao / R, d1 = vao / r;
+      const [x0, y0] = pt(R, a0 + d0), [x1, y1] = pt(R, a1 - d0);
+      const [x2, y2] = pt(r, a1 - d1), [x3, y3] = pt(r, a0 + d1);
+      const g = document.createElementNS(NS, "g");
+      g.setAttribute("class", "fatia");
+      g.setAttribute("id", "fatia" + i);
+      const p = document.createElementNS(NS, "path");
+      p.setAttribute("d", `M${x0},${y0} A${R},${R} 0 0 1 ${x1},${y1} L${x2},${y2} A${r},${r} 0 0 0 ${x3},${y3} Z`);
+      p.setAttribute("fill", f === "PDF" ? "#9400D3" : "#ECECEF");
+      p.setAttribute("id", "fatia-fundo" + i);
+      const am = (a0 + a1) / 2;
+      const [tx, ty] = pt((R + r) / 2, am);
+      const t = document.createElementNS(NS, "text");
+      t.setAttribute("x", tx); t.setAttribute("y", ty + 8);
+      t.setAttribute("text-anchor", "middle");
+      t.setAttribute("font-family", "Segoe UI Variable Display, Segoe UI, sans-serif");
+      t.setAttribute("font-size", "24"); t.setAttribute("font-weight", "700");
+      t.setAttribute("fill", f === "PDF" ? "#fff" : "#48484F");
+      t.textContent = f;
+      g.appendChild(p); g.appendChild(t);
+      svg.appendChild(g);
+    });
+    const c = document.createElementNS(NS, "circle");
+    c.setAttribute("r", r - 8); c.setAttribute("fill", "#fff");
+    svg.appendChild(c);
+    const tt = document.createElementNS(NS, "text");
+    tt.setAttribute("y", 7); tt.setAttribute("text-anchor", "middle");
+    tt.setAttribute("font-family", "Segoe UI Variable Text, Segoe UI, sans-serif");
+    tt.setAttribute("font-size", "17"); tt.setAttribute("font-weight", "600"); tt.setAttribute("fill", "#3A2A55");
+    tt.textContent = "solte aqui";
+    svg.appendChild(tt);
+  })();
+
+  // ------------------------------------------------------------------
+  // Linha do tempo principal
+  // ------------------------------------------------------------------
+  const tl = gsap.timeline({ paused: true, defaults: { ease: "expo.out" } });
+
+  // Fundo: deriva lenta o vídeo inteiro.
+  tl.fromTo("#blob1", { x: 0, y: 0 }, { x: 520, y: 260, duration: DURACAO, ease: "sine.inOut" }, 0);
+  tl.fromTo("#blob2", { x: 0, y: 0 }, { x: -620, y: -180, duration: DURACAO, ease: "sine.inOut" }, 0);
+  tl.fromTo("#blob3", { x: 0, y: 0, scale: 1 }, { x: -380, y: -420, scale: 1.4, duration: DURACAO, ease: "sine.inOut" }, 0);
+  tl.fromTo("#pontos", { x: 0, y: 0 }, { x: -88, y: -44, duration: DURACAO, ease: "none" }, 0);
+
+  // Entrada e saída do preto.
+  tl.fromTo("#preto", { opacity: 1 }, { opacity: 0, duration: 0.5, ease: "power2.out" }, 0);
+  tl.to("#preto", { opacity: 1, duration: 0.45, ease: "power2.in" }, 37.55);
+
+  // Texto que sobe por máscara, palavra a palavra.
+  const sobe = (alvo, t, { stagger = 0.06, dur = 0.8, y = 150 } = {}) => {
+    tl.fromTo(alvo, { yPercent: y, rotate: 4 }, { yPercent: 0, rotate: 0, duration: dur, stagger, ease: "expo.out" }, t);
+  };
+  const desce = (alvo, t, { stagger = 0.03, dur = 0.45, y = -150 } = {}) => {
+    tl.to(alvo, { yPercent: y, duration: dur, stagger, ease: "power3.in" }, t);
+  };
+
+  // ============ CENA 1 (0–4 s) ============
+  tl.set("#c1", { opacity: 1 }, 0);
+  sobe("#c1-titulo .linha:nth-child(1) .palavra", 0.25);
+  sobe("#c1-titulo .linha:nth-child(2) .palavra", 0.62);
+  som(0.22, "whoosh", 0.7, -0.2);
+  som(0.6, "whoosh", 0.55, 0.2);
+
+  const pilulas = ["#pl1", "#pl2", "#pl3", "#pl4", "#pl5"];
+  pilulas.forEach((p, i) => {
+    const t = 1.15 + i * 0.16;
+    tl.fromTo(p, { scale: 0.4, opacity: 0, y: 30 }, { scale: 1, opacity: 1, y: 0, duration: 0.6, ease: "back.out(2.2)" }, t);
+    tl.to(p, { y: i % 2 ? -14 : 14, duration: 2.2, ease: "sine.inOut" }, t + 0.6);
+    som(t + 0.02, "pop", 0.55, [-0.6, 0.6, -0.4, 0, 0.5][i]);
+  });
+  // Riscando o processo antigo.
+  pilulas.forEach((p, i) => {
+    const t = 2.3 + i * 0.09;
+    tl.to(`${p} .risco`, { scaleX: 1, duration: 0.3, ease: "power2.out" }, t);
+    tl.to(p, { opacity: 0.45, duration: 0.3 }, t + 0.1);
+    som(t, "risco", 0.8, [-0.6, 0.6, -0.4, 0, 0.5][i]);
+  });
+  // Tudo é sugado para o centro e o círculo roxo engole a tela.
+  tl.to(pilulas, { x: (i) => [700, -480, 620, 40, -540][i], y: (i) => [330, 300, -230, -300, -200][i], scale: 0, opacity: 0, duration: 0.55, ease: "power3.in", stagger: 0.03 }, 3.0);
+  tl.to("#c1-titulo", { scale: 0.85, opacity: 0, filter: "blur(10px)", duration: 0.5, ease: "power3.in" }, 3.05);
+  tl.fromTo("#c1-circulo", { scale: 0 }, { scale: 1, duration: 0.35, ease: "back.out(3)" }, 3.25);
+  tl.to("#c1-circulo", { scale: 62, duration: 0.6, ease: "expo.in" }, 3.55);
+  som(2.95, "riser", 0.6);
+  som(3.25, "pop", 0.7);
+  som(4.1, "impacto", 0.95);
+
+  // ============ CENA 2 (4–7 s) ============
+  tl.set("#c2", { opacity: 1 }, 4.12);
+  tl.set("#c1", { opacity: 0 }, 4.15);
+  // O roxo de tela cheia "encolhe" até virar o ícone (fundo do ícone escala de tela cheia até 260 px).
+  tl.fromTo("#c2-icone .fundo", { scale: 8.5, borderRadius: "0px" }, { scale: 1, borderRadius: "64px", duration: 0.85, ease: "expo.inOut" }, 4.12);
+  tl.fromTo("#seta1", { x: -120, opacity: 0 }, { x: 0, opacity: 1, duration: 0.6, ease: "expo.out" }, 4.75);
+  tl.fromTo("#seta2", { x: 120, opacity: 0 }, { x: 0, opacity: 1, duration: 0.6, ease: "expo.out" }, 4.85);
+  som(4.15, "whooshReverso", 0.6);
+  som(4.78, "clique", 0.6, -0.3);
+  som(4.88, "clique", 0.6, 0.3);
+  // Ícone desliza para a esquerda e o nome aparece.
+  tl.to("#c2-icone", { x: -330, scale: 0.92, duration: 0.9, ease: "expo.inOut" }, 5.25);
+  sobe("#c2-nome .palavra", 5.55, { dur: 0.9 });
+  sobe("#c2-sub .palavra", 5.85, { dur: 0.9 });
+  som(5.3, "swish", 0.55);
+  som(5.62, "brilho", 0.85);
+  // Saída: zoom através da câmera.
+  tl.to("#c2", { scale: 1.6, opacity: 0, filter: "blur(18px)", duration: 0.6, ease: "expo.in" }, 6.55);
+  som(6.6, "whoosh", 0.75);
+
+  // ============ CENA 3 (7–10 s) ============
+  tl.set("#c3", { opacity: 1 }, 7.05);
+  tl.set("#c2", { opacity: 0 }, 7.16);
+  tl.fromTo("#c3", { scale: 0.7, filter: "blur(16px)" }, { scale: 1, filter: "blur(0px)", duration: 0.65, ease: "expo.out" }, 7.05);
+  // Passo 1: arrastar
+  tl.fromTo("#p1 .visual", { opacity: 0, y: 40 }, { opacity: 1, y: 0, duration: 0.5 }, 7.1);
+  sobe("#p1 .rotulo .palavra", 7.15);
+  tl.fromTo("#p1-arq", { x: -110, y: 40, rotate: -10 }, { x: 40, y: -10, rotate: 6, duration: 0.9, ease: "power2.inOut" }, 7.2);
+  tl.fromTo("#p1-cursor", { x: -110, y: 40 }, { x: 40, y: -10, duration: 0.9, ease: "power2.inOut" }, 7.2);
+  som(7.12, "swish", 0.6, -0.5);
+  // Passo 2: segurar Shift
+  tl.fromTo("#p2 .visual", { opacity: 0, y: 40 }, { opacity: 1, y: 0, duration: 0.5 }, 7.75);
+  sobe("#p2 .rotulo .palavra", 7.8);
+  tl.to("#p2-tecla", { y: 12, boxShadow: "0 4px 0 #B9A6D6, 0 14px 30px rgba(0,0,0,.35)", duration: 0.12, ease: "power2.out" }, 8.2);
+  tl.to("#p2-tecla", { background: "#F4EEFA", duration: 0.2 }, 8.2);
+  som(8.2, "tecla", 0.9, 0);
+  // Passo 3: soltar na roda
+  tl.fromTo("#p3 .visual", { opacity: 0 }, { opacity: 1, duration: 0.3 }, 8.4);
+  tl.fromTo("#p3-roda", { scale: 0.2, rotate: -60 }, { scale: 1, rotate: 0, duration: 0.8, ease: "back.out(1.6)" }, 8.4);
+  tl.fromTo(".fatia", { scale: 0.6, opacity: 0, transformOrigin: "0px 0px" }, { scale: 1, opacity: 1, duration: 0.5, stagger: 0.05, ease: "back.out(2)" }, 8.45);
+  sobe("#p3 .rotulo .palavra", 8.45);
+  tl.to("#fatia0", { scale: 1.12, transformOrigin: "0px 0px", duration: 0.25, ease: "back.out(3)" }, 9.0);
+  som(8.42, "bloom", 0.7, 0.5);
+  som(9.0, "pop", 0.7, 0.5);
+  // Saída: os passos sobem, a roda vira a janela da demonstração.
+  desce(["#p1 .rotulo .palavra", "#p2 .rotulo .palavra", "#p3 .rotulo .palavra"], 9.35);
+  tl.to(["#p1 .visual", "#p2 .visual"], { opacity: 0, y: -60, duration: 0.4, ease: "power3.in" }, 9.35);
+  tl.to("#p3-roda", { scale: 4, opacity: 0, rotate: 40, duration: 0.6, ease: "expo.in" }, 9.4);
+  som(9.38, "whoosh", 0.75, 0.3);
+
+  // ============ CENA 4 (10–30 s): demonstração ============
+  tl.set("#c4", { opacity: 1 }, 9.7);
+  tl.set("#c3", { opacity: 0 }, 10.05);
+  tl.fromTo("#janela", { scale: 0.35, x: 200, y: 60, rotateY: -25, rotateX: 8, opacity: 0, borderRadius: "200px", transformPerspective: 1600 },
+    { scale: 1, x: 0, y: 0, rotateY: -6, rotateX: 0, opacity: 1, borderRadius: "28px", duration: 0.95, ease: "expo.out", transformPerspective: 1600 }, 9.7);
+  tl.to("#janela", { rotateY: 4, y: -10, duration: 19.0, ease: "sine.inOut", transformPerspective: 1600 }, 10.65);
+  som(9.72, "whooshReverso", 0.6, 0.4);
+  som(10.05, "impactoLeve", 0.6, 0.3);
+
+  // Etapas na coluna da esquerda.
+  const etapa = (id, entra, sai, pg) => {
+    tl.set(id, { opacity: 1 }, entra - 0.01);
+    sobe(`${id} .sobre .palavra`, entra);
+    sobe(`${id} .titulo .palavra`, entra + 0.08, { stagger: 0.08, dur: 0.9 });
+    sobe(`${id} .desc .palavra`, entra + 0.22, { stagger: 0.07 });
+    tl.fromTo(`${id} .teclinha`, { opacity: 0, x: -30 }, { opacity: 1, x: 0, duration: 0.6 }, entra + 0.4);
+    tl.to(pg, { scaleX: 1, duration: sai - entra, ease: "none" }, entra);
+    desce([`${id} .sobre .palavra`, `${id} .titulo .palavra`, `${id} .desc .palavra`], sai - 0.42);
+    tl.to(`${id} .teclinha`, { opacity: 0, x: -30, duration: 0.35, ease: "power3.in" }, sai - 0.4);
+    tl.set(id, { opacity: 0 }, sai);
+    som(entra, "swish", 0.45, -0.6);
+  };
+  tl.set(".etapa", { opacity: 0 }, 0);
+  tl.fromTo("#progresso", { opacity: 0, y: 20 }, { opacity: 1, y: 0, duration: 0.6 }, 10.1);
+  etapa("#e1", 10.15, 15.0, "#pg1");
+  etapa("#e2", 15.05, 19.0, "#pg2");
+  etapa("#e3", 19.05, 24.0, "#pg3");
+  etapa("#e4", 24.05, 30.0, "#pg4");
+
+  // Mapa de tempo: tempo do vídeo -> tempo da gravação. Câmera lenta nas
+  // rodas (que aparecem por menos de 1 s na gravação), aceleração nos
+  // trechos em que o arquivo novo é só arrumado na Área de Trabalho.
+  const TOTAL_QUADROS_GRAVACAO = 749;
+  const MAPA = [
+    // 1) TXT -> PDF
+    [10.0, 0.8], [11.2, 2.0], [12.6, 3.1], [13.6, 4.6], [14.2, 5.4], [15.0, 7.5],
+    // 2) XLSX -> CSV
+    [15.0001, 7.6], [15.9, 8.45], [17.1, 9.0], [19.0, 11.2],
+    // 3) Word -> TXT
+    [19.0001, 11.3], [19.9, 12.2], [21.1, 13.1], [22.1, 14.7], [24.0, 17.2],
+    // 4) Vários -> ZIP
+    [24.0001, 17.6], [25.6, 19.9], [26.4, 20.5], [27.6, 21.4], [28.3, 22.8], [30.0, 24.9],
+  ];
+  const tempoGravacao = (t) => {
+    if (t <= MAPA[0][0]) return MAPA[0][1];
+    for (let i = 0; i < MAPA.length - 1; i++) {
+      const [a, ra] = MAPA[i], [b, rb] = MAPA[i + 1];
+      if (t >= a && t <= b) return ra + (rb - ra) * ((t - a) / (b - a));
+    }
+    return MAPA[MAPA.length - 1][1];
+  };
+
+  // Câmera dentro da janela: centro (cx, cy) na gravação original (482x640)
+  // e escala. A vista base mostra a gravação inteira, sem corte.
+  const TELA_W = 700, TELA_H = 878;
+  const BASE = { cx: 241, cy: 320, s: Math.min(TELA_W / 482, TELA_H / 640) };
+  const cam = { ...BASE };
+  const camera = (t, alvo, dur = 0.55, ease = "expo.inOut") => tl.to(cam, { ...alvo, duration: dur, ease }, t);
+  tl.set(cam, BASE, 9.9);
+  // 1) roda de documentos e "Convertendo para PDF" (mesmo lugar)
+  camera(10.9, { cx: 212, cy: 245, s: 2.6 });
+  camera(13.55, BASE, 0.6);
+  // 2) roda XLSX/CSV
+  camera(15.55, { cx: 175, cy: 330, s: 2.5 });
+  camera(17.35, BASE, 0.6);
+  // 3) roda de documentos e "Convertendo para TXT"
+  camera(19.6, { cx: 190, cy: 440, s: 2.5 });
+  camera(21.05, { cx: 195, cy: 425, s: 2.3 }, 0.5);
+  camera(22.15, BASE, 0.6);
+  // 4) seleção por retângulo, roda ZIP e a pasta criada
+  camera(24.3, { cx: 270, cy: 380, s: 1.8 }, 0.7);
+  camera(25.75, { cx: 165, cy: 215, s: 2.5 });
+  camera(27.7, BASE, 0.6);
+  camera(28.6, { cx: 175, cy: 330, s: 1.75 }, 0.8);
+  som(10.9, "zoom", 0.5); som(15.55, "zoom", 0.5); som(19.6, "zoom", 0.5); som(25.75, "zoom", 0.5);
+
+  // Anel pulsando no ponto da escolha (coordenadas da gravação). A posição
+  // na tela depende da câmera, então é calculada no seek.
+  const ANEIS = [[11.96, 152, 226], [16.66, 204, 328], [20.6, 122, 444], [27.15, 160, 206]];
+  ANEIS.forEach(([t]) => {
+    tl.fromTo("#anel", { opacity: 0.95, scale: 1 }, { opacity: 0, scale: 22, duration: 0.75, ease: "expo.out", immediateRender: false }, t);
+    som(t, "escolha", 0.7, 0.35);
+  });
+
+  // Flash suave nos cortes da gravação.
+  [15.0, 19.0, 24.0].forEach((t) => {
+    tl.fromTo("#flash", { opacity: 0 }, { opacity: 0.95, duration: 0.14, ease: "power2.in", immediateRender: false }, t - 0.14);
+    tl.to("#flash", { opacity: 0, duration: 0.35, ease: "power2.out" }, t);
+    som(t - 0.1, "swish", 0.5, 0.4);
+  });
+
+  // Toasts de resultado.
+  const toast = (t, texto, dur = 1.1) => {
+    tl.set("#toast-txt", { textContent: texto }, t - 0.01);
+    tl.fromTo("#toast", { opacity: 0, y: 40, scale: 0.9 }, { opacity: 1, y: 0, scale: 1, duration: 0.5, ease: "back.out(2)", immediateRender: false }, t);
+    tl.to("#toast", { opacity: 0, y: 20, duration: 0.3, ease: "power2.in" }, t + dur);
+    som(t + 0.03, "sucesso", 0.75, 0.3);
+  };
+  // Sons amarrados ao que acontece na gravação.
+  som(10.2, "swish", 0.35, 0.2);                                         // TXT sendo arrastado
+  for (let t = 12.65; t < 13.55; t += 0.13) som(t, "tique", 0.5, 0.2);   // "Convertendo para PDF..."
+  som(13.75, "pop", 0.5, -0.3);                                          // o PDF aparece
+  som(15.3, "swish", 0.35, -0.2);                                        // planilha sendo arrastada
+  som(18.0, "pop", 0.5, -0.3);                                           // o CSV aparece
+  som(19.25, "swish", 0.35, -0.2);                                       // documento sendo arrastado
+  for (let t = 21.15; t < 22.05; t += 0.13) som(t, "tique", 0.5, 0.2);   // "Convertendo para TXT..."
+  som(24.25, "clique", 0.45, 0.2);                                       // seleção por retângulo
+  som(24.7, "swish", 0.3, 0.2);
+  som(25.7, "swish", 0.35, 0.2);                                         // arrastando a seleção
+  som(28.4, "pop", 0.6, -0.2);                                           // a pasta do ZIP aparece
+  toast(13.95, "PDF pronto, na mesma pasta", 0.9);
+  toast(18.05, "CSV pronto para importar", 0.75);
+  toast(22.5, "Convertido para TXT", 1.0);
+  toast(28.75, "ZIP criado na mesma pasta", 0.9);
+
+  // Saída da demonstração.
+  tl.to("#janela", { scale: 0.6, x: 300, opacity: 0, rotateY: -20, filter: "blur(10px)", duration: 0.6, ease: "expo.in", transformPerspective: 1600 }, 29.75);
+  tl.to("#progresso", { opacity: 0, y: 20, duration: 0.4, ease: "power3.in" }, 29.7);
+  som(29.78, "whoosh", 0.75, 0.5);
+
+  // ============ CENA 5 (30–34 s): benefícios ============
+  const O = 7; // deslocamento das cenas 5 e 6 em relação à versão de 30 s
+  tl.set("#c5", { opacity: 1 }, O + 23.2);
+  tl.set("#c4", { opacity: 0 }, O + 23.4);
+  tl.set([".beneficio"], { opacity: 0 }, 0);
+  const beneficio = (id, entra, sai) => {
+    tl.set(id, { opacity: 1 }, entra - 0.01);
+    tl.fromTo(`${id} .selo`, { scale: 0, rotate: -30 }, { scale: 1, rotate: 0, duration: 0.7, ease: "back.out(2)" }, entra);
+    sobe(`${id} .grande .palavra`, entra + 0.08, { stagger: 0.09, dur: 0.85 });
+    tl.to(`${id} .selo`, { scale: 0, opacity: 0, duration: 0.35, ease: "power3.in" }, sai - 0.38);
+    desce(`${id} .grande .palavra`, sai - 0.4);
+    tl.set(id, { opacity: 0 }, sai);
+    som(entra, "bloom", 0.55);
+    som(entra + 0.08, "swish", 0.45);
+  };
+  beneficio("#b1", O + 23.25, O + 24.75);
+  beneficio("#b2", O + 24.8, O + 26.05);
+  // Chips do que ele converte.
+  tl.set("#b3", { opacity: 1 }, O + 26.09);
+  sobe("#b3 .grande .palavra", O + 26.1);
+  ["#ch1", "#ch2", "#ch3", "#ch4"].forEach((c, i) => {
+    tl.fromTo(c, { y: 80, opacity: 0, scale: 0.7 }, { y: 0, opacity: 1, scale: 1, duration: 0.55, ease: "back.out(2.2)" }, O + 26.3 + i * 0.1);
+    som(O + 26.3 + i * 0.1, "pop", 0.5, [-0.6, -0.2, 0.2, 0.6][i]);
+  });
+  tl.fromTo("#b3-peq", { opacity: 0, y: 20 }, { opacity: 1, y: 0, duration: 0.6 }, O + 26.75);
+  som(O + 26.1, "whoosh", 0.5);
+  // Saída para o fechamento.
+  tl.to("#b3", { scale: 0.8, opacity: 0, filter: "blur(12px)", duration: 0.45, ease: "expo.in" }, O + 27.2);
+  som(O + 27.22, "whoosh", 0.7);
+
+  // ============ CENA 6 (34.6–38 s): fechamento ============
+  tl.set("#c6", { opacity: 1 }, O + 27.6);
+  tl.set("#c5", { opacity: 0 }, O + 27.66);
+  tl.fromTo("#c6-icone", { scale: 0, rotate: -90 }, { scale: 1, rotate: 0, duration: 0.9, ease: "back.out(1.8)" }, O + 27.6);
+  sobe("#c6-lema .palavra", O + 27.8, { stagger: 0.16, dur: 0.85 });
+  sobe("#c6-assinatura .palavra", O + 28.35);
+  tl.fromTo("#c6-rodape", { opacity: 0, y: 20, letterSpacing: "12px" }, { opacity: 1, y: 0, letterSpacing: "5px", duration: 0.9, ease: "expo.out" }, O + 28.5);
+  tl.to(["#c6-icone", "#c6-lema", "#c6-assinatura"], { scale: 1.03, duration: 2.4, ease: "sine.inOut" }, O + 28.4);
+  som(O + 27.6, "impacto", 0.8);
+  som(O + 27.82, "tecla", 0.55, -0.4);
+  som(O + 27.98, "tecla", 0.55, 0);
+  som(O + 28.14, "brilho", 0.8, 0.3);
+  som(O + 28.5, "swish", 0.35);
+
+  tl.to({}, { duration: 0.01 }, DURACAO);
+
+  // ------------------------------------------------------------------
+  // seek(t): posiciona tudo no instante t e espera o quadro da gravação.
+  // ------------------------------------------------------------------
+  const rec = $("#rec");
+  const anelEl = $("#anel");
+  const grao = $("#grao");
+  let quadroAtual = -1;
+
+  // Pseudoaleatório determinístico (para o grão).
+  const hash = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+
+  window.seek = async (t) => {
+    tl.seek(t, false);
+
+    // Câmera da gravação.
+    const s = cam.s;
+    const tx = TELA_W / 2 - cam.cx * s;
+    const ty = TELA_H / 2 - cam.cy * s;
+    rec.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
+
+    // Anel segue o ponto da escolha mais recente, convertido pela câmera.
+    const ultimo = ANEIS.filter(([ta]) => t >= ta).pop();
+    if (ultimo) {
+      anelEl.style.left = (tx + ultimo[1] * s - 5) + "px";
+      anelEl.style.top = (ty + ultimo[2] * s - 5) + "px";
+    }
+
+    // Quadro da gravação.
+    const n = Math.min(TOTAL_QUADROS_GRAVACAO, Math.max(1, Math.round(tempoGravacao(t) * FPS) + 1));
+    if (n !== quadroAtual) {
+      quadroAtual = n;
+      rec.src = `build/rec/f${String(n).padStart(4, "0")}.jpg`;
+      await rec.decode();
+    }
+
+    // Grão animado (determinístico).
+    const f = Math.round(t * FPS);
+    grao.style.transform = `translate(${Math.round(hash(f) * 180 - 90)}px, ${Math.round(hash(f + 0.5) * 180 - 90)}px)`;
+  };
+
+  window.DURACAO = DURACAO;
+  window.FPS = FPS;
+  window.pronto = document.fonts.ready.then(() => window.seek(0));
+})();
+</script>
+</body>
+</html>
