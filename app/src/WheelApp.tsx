@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { RadialWheel, hitTestSegment, type WheelSegment } from "./RadialWheel";
 import { availableTargets, classifyDomain, labelForFormat, type Domain } from "./formats";
 import { disposable } from "./disposable";
+import { sounds } from "./sounds";
 
 // Menu do Ctrl: uma única opção, para um ou vários arquivos de qualquer
 // tipo.
@@ -135,6 +136,7 @@ function WheelApp() {
       forceRender((n) => n + 1);
     });
 
+    sounds.warmUp();
     const scale = window.devicePixelRatio || 1;
     const unlistenMode = disposable(
       listen<Mode>("wheel-mode", (event) => {
@@ -162,6 +164,7 @@ function WheelApp() {
           const dx = payload.position.x / scale - cx;
           const dy = payload.position.y / scale - cy;
           const hit = hitTestSegment(dx, dy, activeSegments);
+          if (hit && hit !== highlightRef.current) sounds.tick();
           highlightRef.current = hit;
           setHighlighted(hit);
           setPhase("picking");
@@ -189,6 +192,7 @@ function WheelApp() {
       return;
     }
 
+    sounds.select();
     setLastAction(chosenId);
     setPhase("converting");
     setResultCount(0);
@@ -214,6 +218,8 @@ function WheelApp() {
       setErrorMessage(String(err));
     }
 
+    if (ok) sounds.success();
+    else sounds.error();
     setResultCount(count);
     setPhase(ok ? "done" : "error");
     dismissSoon(ok ? 1100 : 3200);

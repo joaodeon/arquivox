@@ -5,6 +5,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { RadialWheel, hitTestSegment, type WheelSegment } from "./RadialWheel";
 import { ALL_PICKER_EXTS, availableTargets, classifyDomain, labelForFormat, type Domain } from "./formats";
 import { disposable } from "./disposable";
+import { sounds } from "./sounds";
 import "./App.css";
 
 type Status = "idle" | "converting" | "done" | "error";
@@ -60,6 +61,7 @@ function App() {
       forceRender((n) => n + 1);
     });
 
+    sounds.warmUp();
     const scale = window.devicePixelRatio || 1;
 
     const unlisten = disposable(
@@ -84,6 +86,7 @@ function App() {
             const dy = payload.position.y / scale - anchorRef.current.y;
             const segments = segmentsFor(domainRef.current, dragPathRef.current);
             const hit = hitTestSegment(dx, dy, segments);
+            if (hit && hit !== highlightRef.current) sounds.tick();
             highlightRef.current = hit;
             setWheelHighlight(hit);
           }
@@ -104,6 +107,7 @@ function App() {
 
           handleNewFile(path).then((dir) => {
             if (chosenFormat && dir) {
+              sounds.select();
               runConversion(path, dir, chosenFormat, domainRef.current);
             }
           });
@@ -142,10 +146,12 @@ function App() {
         outputDir: dir,
         targetFormat,
       });
+      sounds.success();
       setStatus("done");
       setMessage(resultPath);
       setTarget(targetFormat);
     } catch (err) {
+      sounds.error();
       setStatus("error");
       setMessage(String(err));
     }
@@ -216,7 +222,10 @@ function App() {
             {formats.map((f) => (
               <button
                 key={f}
-                onClick={() => setTarget(f)}
+                onClick={() => {
+                  if (target !== f) sounds.select();
+                  setTarget(f);
+                }}
                 className={`rounded-xl py-2 text-sm font-medium transition-colors
                   ${target === f
                     ? "bg-accent text-white"

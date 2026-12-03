@@ -16,6 +16,7 @@
         "title": "arquivoX",
         "width": 480,
         "height": 640,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required",
         "dragDropEnabled": true
       },
       {
@@ -33,6 +34,7 @@
         "shadow": false,
         "resizable": false,
         "focus": false,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required",
         "dragDropEnabled": true
       }
     ],

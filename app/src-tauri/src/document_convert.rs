@@ -184,6 +184,25 @@ fn prepare_profile(source_user_dir: &Path) -> Result<PathBuf> {
     Ok(root)
 }
 
+/// A cópia do perfil ainda existe e tem configuração (não foi apagada por
+/// uma limpeza do %TEMP% durante a sessão).
+fn profile_is_usable(root: &Path) -> bool {
+    root.join("user").join("registrymodifications.xcu").exists()
+}
+
+/// Remove a pasta `updates` da cópia do perfil, se existir. É ali (ao lado
+/// da subpasta `user`, não dentro dela) que o LibreOffice guarda uma
+/// atualização baixada; com `update.status` pendente, o `soffice` abre o
+/// `updater.exe` em vez de converter. A cópia nasce sem essa pasta e com a
+/// atualização desligada, então ela não deveria aparecer — a remoção a
+/// cada conversão é só uma garantia barata.
+fn clear_pending_update(root: &Path) {
+    let updates = root.join("updates");
+    if updates.exists() {
+        let _ = std::fs::remove_dir_all(&updates);
+    }
+}
+
 /// Pastas do perfil que não fazem diferença para converter e podem ser
 /// grandes (cópias de segurança de documentos, arquivos temporários).
 const SKIPPED_PROFILE_DIRS: &[&str] = &["backup", "temp"];
@@ -383,12 +402,20 @@ pub fn convert_document(input_path: &str, output_dir: &str, target: &str) -> Res
     // Um Mutex envenenado só significa que uma conversão anterior entrou
     // em pânico; o perfil continua utilizável.
     let mut profile = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
-    if profile.is_none() {
+    // A cópia é refeita se sumiu no meio da sessão (limpeza do %TEMP%):
+    // apontar `-env:UserInstallation` para uma pasta vazia faria o
+    // LibreOffice criar um perfil novo e travar no assistente de primeira
+    // execução.
+    if !profile.as_deref().is_some_and(profile_is_usable) {
         // Sem perfil do usuário (LibreOffice nunca aberto nesta conta) não
         // há o que copiar: segue com o perfil padrão, como antes.
-        if let Some(source) = user_profile_source() {
-            *profile = Some(prepare_profile(&source)?);
-        }
+        *profile = match user_profile_source() {
+            Some(source) => Some(prepare_profile(&source)?),
+            None => None,
+        };
+    }
+    if let Some(root) = profile.as_ref() {
+        clear_pending_update(root);
     }
 
     let mut cmd = Command::new(&soffice);
@@ -563,6 +590,23 @@ mod tests {
         assert!(!out.contains("<value>true</value>"));
         assert!(out.contains(r#"oor:name="UpdateRunning""#), "chaves não relacionadas ficam intactas");
         assert!(out.trim_end().ends_with("</oor:items>"));
+    }
+
+    #[test]
+    fn copia_do_perfil_perde_atualizacao_pendente_e_e_refeita_se_sumir() {
+        let root = make_test_dir("perfil_updates");
+        assert!(!profile_is_usable(&root), "pasta sem perfil não pode ser usada");
+
+        std::fs::create_dir_all(root.join("user")).unwrap();
+        std::fs::write(root.join("user").join("registrymodifications.xcu"), "<oor:items/>").unwrap();
+        let pending = root.join("updates").join("0");
+        std::fs::create_dir_all(&pending).unwrap();
+        std::fs::write(pending.join("update.status"), "pending-service").unwrap();
+
+        assert!(profile_is_usable(&root));
+        clear_pending_update(&root);
+        assert!(!root.join("updates").exists());
+        assert!(profile_is_usable(&root), "o perfil em si fica intacto");
     }
 
     #[test]
