@@ -7,6 +7,8 @@ app/src-tauri/gen
 docs/apresentacao/node_modules
 # Gerado por docs/apresentacao (o PDF é a versão publicada)
 apresentacao-arquivoX.pptx
+# Exportação local do README (fica desatualizada a cada mudança no README)
+README-pdf.pdf
 
 # Claude Code (estado local de sessão)
 .claude

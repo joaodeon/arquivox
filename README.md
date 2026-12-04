@@ -80,7 +80,9 @@ Baixe e rode o instalador mais recente (gerado via `npm run tauri build`, dispon
 
 O instalador coloca o app em `%LOCALAPPDATA%\arquivoX\`. Ao atualizar, feche o arquivoX pela bandeja antes de rodar o instalador novo e confira se a data do `app.exe` instalado mudou: um atalho apontando para uma instalação antiga continua abrindo a versão antiga, sem as correções mais recentes.
 
-**Recomendação para a distribuição no TRE-RN**: instalar o LibreOffice com a atualização automática desativada. O arquivoX já se protege do atualizador, mas o LibreOffice usado fora do app continuaria tentando instalar atualizações sem permissão de administrador.
+**Recomendação para a distribuição no TRE-RN**: instalar o LibreOffice com a atualização automática desativada. O arquivoX já se protege do atualizador, inclusive para quem nunca abriu o LibreOffice, mas o LibreOffice usado fora do app continuaria tentando instalar atualizações sem permissão de administrador.
+
+Para a instalação em massa (MSI silencioso, assinatura, LibreOffice e checklist do piloto), veja [`docs/IMPLANTACAO-TI.md`](docs/IMPLANTACAO-TI.md).
 
 ## Rodando em desenvolvimento
 
@@ -117,6 +119,8 @@ cargo test
 ## Outros materiais do repositório
 
 - `apresentacao-arquivoX.pdf`: apresentação de lançamento para o TRE-RN (gerador em `docs/apresentacao/`).
+- `GOVERNANCA-IA-CNJ.md`: análise do arquivoX diante da Resolução CNJ nº 615/2025 (governança de IA no Judiciário).
+- `docs/IMPLANTACAO-TI.md`: guia de implantação nas estações, para a equipe de TI.
 - `video-campanha/`: vídeo de campanha do arquivoX (`saida/arquivoX-campanha.mp4`) e seu gerador.
 - `funcionamento.mp4` e `imagens/`: demonstração e capturas da interface.
 - `exemplos/`: arquivos de exemplo de cada formato suportado, para testar as conversões.
