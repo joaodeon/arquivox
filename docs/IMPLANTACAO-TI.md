@@ -65,7 +65,7 @@ Antes de instalar em todas as estações, instale em um setor (5 a 10 máquinas)
 
 Problemas relatados por usuários devem ser registrados pelo canal de atendimento de TI do tribunal e encaminhados ao responsável pelo arquivoX. Para diagnosticar, colete:
 
-- A versão instalada (pasta e data do `arquivoX.exe` / `app.exe`).
+- A versão instalada (pasta e data do `app.exe` instalado).
 - O tipo de arquivo de origem e o formato de destino.
 - A mensagem de erro exibida pelo app.
 - Se o LibreOffice está instalado e em qual pasta.
