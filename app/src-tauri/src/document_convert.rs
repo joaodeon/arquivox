@@ -28,6 +28,14 @@
 //! permissão de administrador a atualização falha e o ciclo se repete a
 //! cada conversão. A cópia não leva a atualização pendente e tem a
 //! atualização online desligada.
+//!
+//! Se o usuário nunca abriu o LibreOffice (o caso comum numa máquina
+//! recém-instalada pela TI), não há perfil para copiar, e rodar sem
+//! perfil é pior ainda: o LibreOffice cria um perfil novo com a
+//! atualização ligada, baixa a atualização na primeira execução e abre o
+//! `updater.exe` no lugar da conversão (verificado empiricamente). Nesse
+//! caso o app cria um perfil mínimo que já nasce com a atualização
+//! desligada; o resto do perfil o LibreOffice completa sozinho.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -151,9 +159,22 @@ fn user_profile_source() -> Option<PathBuf> {
     dir.join("registrymodifications.xcu").exists().then_some(dir)
 }
 
-/// Cria a cópia do perfil para esta sessão do app. Retorna a pasta a ser
-/// passada em `-env:UserInstallation` (a que CONTÉM a subpasta `user`).
-fn prepare_profile(source_user_dir: &Path) -> Result<PathBuf> {
+/// Configuração de um perfil novo: só o esqueleto do
+/// `registrymodifications.xcu`, que recebe as chaves de atualização
+/// desligada em `disable_updates_in_xcu`.
+const EMPTY_XCU: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+    "\n",
+    r#"<oor:items xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:oor="http://openoffice.org/2001/registry">"#,
+    "\n",
+    "</oor:items>\n",
+);
+
+/// Cria o perfil do LibreOffice para esta sessão do app: uma cópia do
+/// perfil do usuário ou, se ele não existir, um perfil mínimo novo. Em
+/// ambos a atualização fica desligada. Retorna a pasta a ser passada em
+/// `-env:UserInstallation` (a que CONTÉM a subpasta `user`).
+fn prepare_profile(source_user_dir: Option<&Path>) -> Result<PathBuf> {
     const PREFIX: &str = "arquivox_lo_profile_";
     let temp = std::env::temp_dir();
 
@@ -171,17 +192,31 @@ fn prepare_profile(source_user_dir: &Path) -> Result<PathBuf> {
     }
 
     let root = temp.join(format!("{PREFIX}{}", std::process::id()));
-    let user_dir = root.join("user");
-    copy_dir(source_user_dir, &user_dir)
-        .map_err(|e| anyhow!("Falha ao preparar o perfil do LibreOffice: {e}"))?;
+    write_profile(&root, source_user_dir)?;
+    Ok(root)
+}
 
+/// Escreve em `root/user` o perfil copiado de `source_user_dir` (ou um
+/// perfil mínimo novo) com a atualização desligada.
+fn write_profile(root: &Path, source_user_dir: Option<&Path>) -> Result<()> {
+    let user_dir = root.join("user");
     let xcu = user_dir.join("registrymodifications.xcu");
-    let original = std::fs::read_to_string(&xcu)
-        .map_err(|e| anyhow!("Falha ao ler o perfil do LibreOffice: {e}"))?;
+    let original = match source_user_dir {
+        Some(source) => {
+            copy_dir(source, &user_dir)
+                .map_err(|e| anyhow!("Falha ao preparar o perfil do LibreOffice: {e}"))?;
+            std::fs::read_to_string(&xcu)
+                .map_err(|e| anyhow!("Falha ao ler o perfil do LibreOffice: {e}"))?
+        }
+        None => {
+            std::fs::create_dir_all(&user_dir)
+                .map_err(|e| anyhow!("Falha ao preparar o perfil do LibreOffice: {e}"))?;
+            EMPTY_XCU.to_string()
+        }
+    };
     std::fs::write(&xcu, disable_updates_in_xcu(&original))
         .map_err(|e| anyhow!("Falha ao ajustar o perfil do LibreOffice: {e}"))?;
-
-    Ok(root)
+    Ok(())
 }
 
 /// A cópia do perfil ainda existe e tem configuração (não foi apagada por
@@ -406,22 +441,18 @@ pub fn convert_document(input_path: &str, output_dir: &str, target: &str) -> Res
     // apontar `-env:UserInstallation` para uma pasta vazia faria o
     // LibreOffice criar um perfil novo e travar no assistente de primeira
     // execução.
-    if !profile.as_deref().is_some_and(profile_is_usable) {
-        // Sem perfil do usuário (LibreOffice nunca aberto nesta conta) não
-        // há o que copiar: segue com o perfil padrão, como antes.
-        *profile = match user_profile_source() {
-            Some(source) => Some(prepare_profile(&source)?),
-            None => None,
-        };
-    }
-    if let Some(root) = profile.as_ref() {
-        clear_pending_update(root);
-    }
+    let root = match profile.as_ref() {
+        Some(root) if profile_is_usable(root) => root.clone(),
+        _ => {
+            let root = prepare_profile(user_profile_source().as_deref())?;
+            *profile = Some(root.clone());
+            root
+        }
+    };
+    clear_pending_update(&root);
 
     let mut cmd = Command::new(&soffice);
-    if let Some(root) = profile.as_ref() {
-        cmd.arg(format!("-env:UserInstallation={}", path_to_file_url(root)));
-    }
+    cmd.arg(format!("-env:UserInstallation={}", path_to_file_url(&root)));
     cmd.arg("--headless").arg("--norestore");
     if let Some(filter) = import_filter {
         cmd.arg(format!("--infilter={filter}"));
@@ -607,6 +638,37 @@ mod tests {
         clear_pending_update(&root);
         assert!(!root.join("updates").exists());
         assert!(profile_is_usable(&root), "o perfil em si fica intacto");
+    }
+
+    /// Usuário que nunca abriu o LibreOffice: o perfil criado do zero
+    /// precisa converter já na primeira execução, sem baixar atualização
+    /// (com perfil novo padrão, o LibreOffice abre o `updater.exe` e não
+    /// gera o arquivo).
+    #[test]
+    fn perfil_novo_converte_sem_baixar_atualizacao_se_libreoffice_disponivel() {
+        let Some(soffice) = find_libreoffice() else {
+            eprintln!("LibreOffice não encontrado, pulando teste");
+            return;
+        };
+        let dir = make_test_dir("perfil_novo");
+        let root = dir.join("perfil");
+        write_profile(&root, None).unwrap();
+        let xcu = std::fs::read_to_string(root.join("user").join("registrymodifications.xcu"))
+            .unwrap();
+        assert!(xcu.contains(r#"oor:name="Enabled""#) && xcu.contains("AutoCheckEnabled"));
+
+        let txt = dir.join("origem.txt");
+        std::fs::write(&txt, "Primeira conversão de um usuário novo.").unwrap();
+        let mut cmd = Command::new(&soffice);
+        cmd.arg(format!("-env:UserInstallation={}", path_to_file_url(&root)))
+            .args(["--headless", "--norestore", "--convert-to", "pdf", "--outdir"])
+            .arg(&dir)
+            .arg(&txt);
+        run_with_timeout(cmd).unwrap();
+
+        let pdf = std::fs::read(dir.join("origem.pdf")).expect("primeira conversão não gerou o PDF");
+        assert!(pdf.starts_with(b"%PDF"));
+        assert!(!root.join("updates").exists(), "perfil novo baixou atualização");
     }
 
     #[test]
